@@ -24,8 +24,8 @@ const (
 	helloAckSize = 64          // ed25519 signature
 	seqSize      = 8
 
-	// handshakeDomain is prefixed to the nonce before signing, so the
-	// signature cannot be replayed into another protocol.
+	// handshakeDomain is signed too, so the signature cannot be replayed into
+	// another protocol.
 	handshakeDomain = "shardwave/hello/v1:"
 )
 
@@ -39,6 +39,12 @@ const (
 	MsgHelloAck
 	MsgPing
 	MsgPong
+	MsgData
+	MsgExecute
+	MsgResult
+	MsgError
+	MsgRelease
+	MsgReady
 
 	msgTypeEnd
 )
@@ -54,6 +60,18 @@ func (t MsgType) String() string {
 		return "Ping"
 	case MsgPong:
 		return "Pong"
+	case MsgData:
+		return "Data"
+	case MsgExecute:
+		return "Execute"
+	case MsgResult:
+		return "Result"
+	case MsgError:
+		return "Error"
+	case MsgRelease:
+		return "Release"
+	case MsgReady:
+		return "Ready"
 	default:
 		return fmt.Sprintf("MsgType(%d)", uint8(t))
 	}
@@ -72,6 +90,7 @@ var (
 	ErrPayloadTooLarge = errors.New("protocol: payload exceeds MaxPayloadSize")
 	ErrUnknownType     = errors.New("protocol: unknown message type")
 	ErrBadLength       = errors.New("protocol: payload has wrong length for message")
+	ErrMalformed       = errors.New("protocol: malformed payload")
 )
 
 // WriteFrame writes f to w. On error nothing has been written, so the stream
@@ -140,11 +159,13 @@ type Hello struct {
 
 // MarshalBinary implements encoding.BinaryMarshaler.
 func (h *Hello) MarshalBinary() ([]byte, error) {
-	b := make([]byte, 0, helloSize)
+	return h.append(make([]byte, 0, helloSize)), nil
+}
+
+func (h *Hello) append(b []byte) []byte {
 	b = append(b, h.Version)
 	b = append(b, h.PublicKey[:]...)
-	b = append(b, h.Nonce[:]...)
-	return b, nil
+	return append(b, h.Nonce[:]...)
 }
 
 // UnmarshalBinary implements encoding.BinaryUnmarshaler.
@@ -158,8 +179,7 @@ func (h *Hello) UnmarshalBinary(b []byte) error {
 	return nil
 }
 
-// HelloAck completes the handshake: a signature over HandshakeDigest of the
-// peer's nonce.
+// HelloAck completes the handshake: a signature over HandshakeDigest.
 type HelloAck struct {
 	Signature [64]byte
 }
@@ -212,10 +232,10 @@ func unmarshalSeq(msg string, b []byte, dst *uint64) error {
 	return nil
 }
 
-// HandshakeDigest returns the bytes a node signs in HelloAck:
-// handshakeDomain ‖ peerNonce.
-func HandshakeDigest(peerNonce [32]byte) []byte {
-	b := make([]byte, 0, len(handshakeDomain)+len(peerNonce))
+// HandshakeDigest returns the bytes that the sender of signer signs in
+// HelloAck for the sender of verifier: handshakeDomain ‖ signer ‖ verifier.
+func HandshakeDigest(signer, verifier *Hello) []byte {
+	b := make([]byte, 0, len(handshakeDomain)+2*helloSize)
 	b = append(b, handshakeDomain...)
-	return append(b, peerNonce[:]...)
+	return verifier.append(signer.append(b))
 }

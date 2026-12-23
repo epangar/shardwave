@@ -295,23 +295,22 @@ func TestPingPongUnmarshalRejectWrongLength(t *testing.T) {
 }
 
 func TestHandshakeDigest(t *testing.T) {
-	var n1, n2 [32]byte
-	n2[0] = 1
+	a := Hello{Version: 1, PublicKey: [32]byte{2}, Nonce: [32]byte{3}}
+	b := Hello{Version: 1, PublicKey: [32]byte{4}, Nonce: [32]byte{5}}
+	ab := HandshakeDigest(&a, &b)
 
-	d1 := HandshakeDigest(n1)
-	if !bytes.Equal(d1, HandshakeDigest(n1)) {
-		t.Fatal("HandshakeDigest is not deterministic")
+	want := []byte(handshakeDomain)
+	for _, h := range []Hello{a, b} {
+		m, err := h.MarshalBinary()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, m...)
 	}
-	if bytes.Equal(d1, HandshakeDigest(n2)) {
-		t.Fatal("HandshakeDigest gave the same bytes for different nonces")
+	if !bytes.Equal(ab, want) {
+		t.Errorf("HandshakeDigest() = %x, want %x", ab, want)
 	}
-	if !bytes.HasPrefix(d1, []byte(handshakeDomain)) {
-		t.Errorf("digest does not start with the domain string %q", handshakeDomain)
-	}
-	if !bytes.HasSuffix(d1, n1[:]) {
-		t.Error("digest does not end with the nonce")
-	}
-	if len(d1) != len(handshakeDomain)+32 {
-		t.Errorf("digest length = %d, want %d", len(d1), len(handshakeDomain)+32)
+	if bytes.Equal(ab, HandshakeDigest(&b, &a)) {
+		t.Error("HandshakeDigest() is the same for both sides, so a signature could be reflected")
 	}
 }
