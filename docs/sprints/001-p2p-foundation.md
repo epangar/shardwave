@@ -20,11 +20,16 @@ happens; the review is where it is checked.
 2. **Tests are written with the code**, test-first where it clarifies the
    contract. `make test` runs with `-race` always on.
 3. **Clean before review:** `make check` passes (vet, golangci-lint, tests
-   with `-race`). CI runs the same on Linux and Windows.
+   with `-race`, coverage gate). CI runs the same on Linux, and vet and tests
+   on Windows.
 4. **One commit per reviewed package.** Renan commits, or asks for it.
 5. **Comments are lean.** A one-line doc comment on each exported name; an
    inline comment only for a *why* the code cannot say. The reasoning lives
    in the walkthroughs and the ADRs, not in the source.
+6. **Coverage stays at or above 90% per package** under `internal/`;
+   `make test` fails below it. Coverage is a signal, not a goal: the review
+   reads what `make cover` leaves red and decides, it does not write fakes
+   to turn a syscall failure green.
 
 (A coaching mode — Renan writes, Claude reviews — was tried first and
 dropped on 2026-11-10.)
@@ -41,8 +46,6 @@ dropped on 2026-11-10.)
 | 6 | `internal/node` | peer table keyed by `peer.ID`; wires discovery → transport; lifecycle | state transitions; shutdown order | composing components; who owns which goroutine |
 | 7 | `cmd/shardwave` | `node --listen --peers --key`; Ctrl-C → clean exit | manual: two terminals | `flag`, `signal.NotifyContext`, `log/slog` |
 | 8 | cross-machine | `make windows`, copy the `.exe`, same handshake over the LAN | manual | `GOOS`/`GOARCH`, firewalls, reality |
-
-`make build`, `run-a`, `run-b`, `windows` fail until step 7 exists.
 
 ---
 
@@ -138,8 +141,9 @@ Read before step 4, then again after your first green version.
 - `crypto/ed25519` — <https://pkg.go.dev/crypto/ed25519>, `crypto/rand` —
   <https://pkg.go.dev/crypto/rand>, `crypto/sha256` —
   <https://pkg.go.dev/crypto/sha256>.
-- Why the handshake signs `domain ‖ nonce` and not the bare nonce: the doc
-  comment on `protocol.HandshakeDigest`.
+- What the handshake signs: `protocol.HandshakeDigest`, the domain and both
+  Hellos. With the peer's nonce alone, a stranger could have node B sign a
+  nonce that came from node A, and pass for B.
 
 ### Later, not now
 
@@ -153,10 +157,10 @@ Read before step 4, then again after your first green version.
 ## Progress
 
 - [x] 1 `peer` (was `identity`; renamed 2026-11-12 to drop the `identity.PeerID` stutter)
-- [x] 2 `protocol` — awaiting review
-- [ ] 3 `transport` (port)
-- [ ] 4 `transport/tcp`
-- [ ] 5 `discovery/static`
-- [ ] 6 `node`
-- [ ] 7 `cmd/shardwave`
-- [ ] 8 cross-machine run
+- [x] 2 `protocol`
+- [x] 3 `transport` (port) — awaiting review
+- [x] 4 `transport/tcp` — awaiting review
+- [x] 5 `discovery/static` — awaiting review
+- [x] 6 `node` — awaiting review
+- [x] 7 `cmd/shardwave` — awaiting review
+- [ ] 8 cross-machine run — commands in the [README](../../README.md#across-two-machines)

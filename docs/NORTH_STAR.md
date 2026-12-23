@@ -89,7 +89,7 @@ boundary the Go node controls.
 ```
                  ┌─────────────────────────── Go node ───────────────────────────┐
                  │                                                               │
-  Discovery ────▶│  discovery.Discovery ──▶ node (peer table, lifecycle, relay)  │
+  Discovery ────▶│  transport.Discovery ──▶ node (peer table, lifecycle, relay)  │
    (port)        │                               │                 ▲             │
                  │                               ▼                 │             │
                  │                      transport.Transport    executor.Executor │
@@ -110,17 +110,34 @@ boundary the Go node controls.
 - **`transport.Transport`** (port) — message-oriented, addressed by logical
   `PeerID`, never by `ip:port`. Exposes connect/send/recv/events/close. Does
   **not** expose streams. Adapter #1: hand-rolled TCP (ADR-0002).
-- **`discovery.Discovery`** (port) — returns addresses to hand to
+- **`transport.Discovery`** (port) — returns addresses to hand to
   `Transport.Connect`. Adapter #1: static list from flags. Adapter #2: mDNS.
-- **`executor.Executor`** (port) — `Execute(stage, input Tensor) (Tensor,
-  error)`. Adapter #0: a Go mock (matmul) so the node is testable with no
-  Python. Adapter #1: a Python subprocess over loopback TCP (ADR-0003).
+- **`executor.Executor`** (port) — `Execute(ctx, Request) (Response, error)`
+  and `Release(ctx, Session) error`. A request names the session, the stage and
+  the position in the KV cache, and carries one tensor; a response carries one
+  tensor and the compute time. A stage on another node is an `Executor` too, so
+  the pipeline does not know where a stage runs. Adapter #0: a Go mock (matmul)
+  so the node is testable with no Python. Adapter #1: a Python subprocess over
+  loopback TCP (ADR-0003).
 
 ### Activation path
 
 ```
-Executor A ──▶ node A ──▶ Transport ──▶ node B ──▶ Executor B
+coordinator ──▶ stage 0 ──▶ coordinator ──▶ stage 1 ──▶ coordinator ──▶ token
 ```
+
+The node that generates is the **coordinator**, and every hop goes through it
+(hub and spoke): it sends a stage its input and gets the output back. A stage
+on another node adds `Transport ──▶ node ──▶ Executor` and the way back. Nodes
+that serve stages need not know each other, and one place sees every timing and
+every byte. The cost is that an activation between two remote stages crosses
+the network twice.
+
+Tokenization belongs to the model, so it lives in the Python worker that has
+layer 0, as the stages `<stage>/encode`, `<stage>/decode` and `<stage>/eos`.
+Every worker also answers `<stage>/device`, so that `bench` can record where a
+stage really ran.
+Sampling is in Go, in `pipeline`.
 
 Go relays activations. The control/data-plane split that real systems
 converge on is deliberately deferred until Sprint 004 measures the cost of not
@@ -294,8 +311,17 @@ Small decisions not worth an ADR:
 Carried forward; answered by experiments, not by discussion.
 
 - What is the minimum state that must be checkpointed to resume a pipeline
-  after a stage dies — and where does it live?
+  after a stage dies — and where does it live? *For greedy text, the tokens so
+  far, which the coordinator already has; the price is one prefill
+  ([experiment 002](experiments/002-losing-a-stage.md)). Still open: a
+  coordinator that dies, and models whose prefill is expensive.*
 - Where should the KV cache live when a stage can move between machines?
 - At what point does request parallelism matter more than deeper pipelines?
 - What does the relay cost (ADR-0003) actually look like as a fraction of
-  per-token latency on a LAN?
+  per-token latency on a LAN? *On loopback all overhead together is 7–9%
+  for GPT-2, of which the hop between nodes is about 2.4 points
+  ([experiment 001](experiments/001-gpt2-cache-and-split.md)). The LAN is not
+  measured yet.*
+- How does a node notice that its worker hangs? It answers pings either way, and
+  no request has a time limit
+  ([experiment 002](experiments/002-losing-a-stage.md)).

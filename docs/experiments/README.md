@@ -6,8 +6,9 @@ Required sections:
 
 - **Setup** — machines, commit hash, model, stage split, network path.
 - **Hypothesis** — what we expect and why, written *before* running.
-- **Results** — the numbers. Tables. Raw data under `NNN-short-title/raw/`
-  (gitignored if large).
+- **Results** — the numbers. Tables. Raw data and scripts under
+  `NNN-short-title/raw/`, which is gitignored and stays on the machine that ran
+  them.
 - **What we learned** — including what surprised us and what it changes.
 
 If it has no numbers, it is not an experiment; it is a note, and it belongs in
