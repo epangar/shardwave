@@ -18,6 +18,8 @@ reasoning, which is usually better than the rule.
 - `go vet` and the linters in `.golangci.yml` run on every change. A `nolint`
   names the linter and gives a reason on the same line.
 - `go test -race -count=1 ./...` is the only way tests run.
+- Every package under `internal/` keeps statement coverage at or above 90%
+  (`scripts/cover.sh`, run by `make test`).
 - Every exported identifier has a doc comment (revive `exported`). [DOC]
 
 ## 2. Naming
@@ -127,6 +129,9 @@ reasoning, which is usually better than the rule.
 - No assertion libraries. `if got != want` is the assertion library. [GSG]
 - Test through the exported API unless the internals are the point. [GSG]
 - Synchronize with channels or `sync`, never with sleeps. [GSG]
+- Coverage is a signal, not a goal. Read the uncovered lines in review; do
+  not add a fake to reach a number. [Google Testing Blog, *Code Coverage
+  Best Practices*, <https://testing.googleblog.com/2020/08/code-coverage-best-practices.html>]
 
 ## 12. Dependencies and layout
 

@@ -1,25 +1,32 @@
 GO ?= go
 BIN := bin/shardwave
+COVER_PROFILE := cover.out
+COVER_MIN := 90
 
 # Pinned so the laptop and CI run the same linter. After `brew install golangci-lint`:
 #   make check GOLANGCI=golangci-lint
 GOLANGCI_VERSION := v2.15.0
 GOLANGCI ?= $(GO) run github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_VERSION)
 
-.PHONY: all check build test vet lint fmt tidy windows run-a run-b clean
+.PHONY: all check build test cover vet lint fmt tidy windows run-a run-b demo clean
+.PHONY: check-python sync-python test-python lint-python
 
 all: check
 
 # What CI runs. Run it before handing code over for review.
 check: vet lint test
 
-# NOTE: `build`, `run-a`, `run-b`, `windows` fail until cmd/shardwave exists (Sprint 001, step 7).
 build:
 	$(GO) build -o $(BIN) ./cmd/shardwave
 
-# -race is always on.
+# -race is always on. Fails when a package under internal/ is below COVER_MIN.
 test:
-	$(GO) test -race -count=1 ./...
+	$(GO) test -race -count=1 -coverprofile=$(COVER_PROFILE) ./...
+	scripts/cover.sh $(COVER_PROFILE) $(COVER_MIN)
+
+# Opens the line-by-line report in the browser.
+cover: test
+	$(GO) tool cover -html=$(COVER_PROFILE)
 
 vet:
 	$(GO) vet ./...
@@ -44,6 +51,25 @@ run-a: build
 
 run-b: build
 	$(BIN) node --listen 127.0.0.1:7001 --peers 127.0.0.1:7000 --key .shardwave/b.key
+
+# GPT-2 split over two workers in one process. The first run downloads PyTorch and the weights.
+DEMO_STAGES ?= gpt2/0:6@local,gpt2/6:12@local
+DEMO_PROMPT ?= The capital of France is
+demo: build
+	$(BIN) generate --stages "$(DEMO_STAGES)" --prompt "$(DEMO_PROMPT)"
+
+# The Python worker. Needs uv: https://docs.astral.sh/uv/
+check-python: lint-python test-python
+
+sync-python:
+	uv sync --project python
+
+test-python:
+	uv run --project python pytest -q python/tests
+
+lint-python:
+	uv run --project python ruff check python
+	uv run --project python ruff format --check python
 
 clean:
 	rm -rf bin dist
