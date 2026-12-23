@@ -1,0 +1,41 @@
+[project]
+name = "shardwave-worker"
+version = "0.1.0"
+description = "Runs one stage of a model for a Shardwave node"
+requires-python = ">=3.13,<3.15"
+dependencies = [
+    "huggingface-hub>=2.8,<3",
+    "numpy>=2.3",
+    "safetensors>=0.8",
+    "tokenizers>=1.0,<2",
+    "torch>=2.15,<2.16",
+]
+
+[dependency-groups]
+dev = ["pytest>=9", "ruff>=0.17"]
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "shardwave_worker"
+
+# PyPI's Windows wheels are CPU-only. cu132 is the stable CUDA of torch 2.15
+# and includes sm_120 (RTX 50 series).
+[tool.uv.sources]
+torch = [{ index = "pytorch-cu132", marker = "sys_platform == 'win32'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cu132"
+url = "https://download.pytorch.org/whl/cu132"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
