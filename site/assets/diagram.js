@@ -1,6 +1,11 @@
 // The space-time diagram of the first screen. The build draws it into the page,
 // and the browser draws it again at its own width and when a worker is killed.
 
+// The mark: two machines and the message between them.
+export const shape = (lines, message) =>
+  `<path d="M6 2V30M26 2V30" stroke="${lines}" stroke-width="5"/>` +
+  `<path d="M8 6 24 13 8 20 24 27" stroke="${message}" stroke-width="4" stroke-linejoin="bevel"/>`;
+
 const WORDS = ["the", "capital", "of", "the", "French", "Republic", ",", "and"];
 const HEIGHT = 850;
 const KILL_LAP = 2; // the control sits at this lap, on the line of node B
@@ -115,9 +120,9 @@ export function draw(width, killed, notes, screen = width) {
 
 // The third measured run in docs/experiments/002-losing-a-stage.md, in seconds
 // after the worker was killed.
-const REFUSED = [0.02, 0.13, 0.34, 0.75, 1.56, 3.2];
-const BACK = 5.03;
-const TEXT = 6.84;
+const REFUSED = [0.01, 0.12, 0.33, 0.75, 1.56, 2.57, 3.58, 4.59];
+const BACK = 4.74;
+const TEXT = 5.67;
 
 // The outage alone, to scale.
 export function drawOutage(width, labels, screen = width) {
@@ -125,7 +130,7 @@ export function drawOutage(width, labels, screen = width) {
   const from = x[0];
   const to = screen < 1081 ? x[1] : x[2];
   const at = (seconds) => 70 + seconds * 62;
-  const height = at(8);
+  const height = at(7);
   const path = (cls, d) => `<path class="${cls}" d="${d}"/>`;
   const label = (seconds, [time, text], shift = 0) =>
     `<text class="when" x="${to + 24}" y="${at(seconds) + 6 + shift}"><tspan>${time}</tspan> <tspan class="what">${text}</tspan></text>`;

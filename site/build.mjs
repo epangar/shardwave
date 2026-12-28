@@ -3,16 +3,12 @@
 import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { draw, drawOutage } from "./assets/diagram.js";
+import { draw, drawOutage, shape } from "./assets/diagram.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, "dist");
 const template = readFileSync(join(here, "src/template.html"), "utf8");
 
-// The mark: two machines and the message between them.
-const shape = (lines, message) =>
-  `<path d="M6 2V30M26 2V30" stroke="${lines}" stroke-width="5"/>` +
-  `<path d="M8 6 24 13 8 20 24 27" stroke="${message}" stroke-width="4" stroke-linejoin="bevel"/>`;
 const mark = (size) =>
   `<svg class="mark" width="${size}" height="${size}" viewBox="0 0 32 32" fill="none" aria-hidden="true">${shape("currentColor", "var(--message)")}</svg>`;
 const favicon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none"><rect width="32" height="32" fill="#F2B8D0"/><g transform="translate(4 4) scale(.75)">${shape("#1B1B3A", "#C2185B")}</g></svg>`;
@@ -22,6 +18,13 @@ const escape = (s) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/
 function render(lang) {
   const strings = JSON.parse(readFileSync(join(here, `src/${lang}.json`), "utf8"));
   const { notes, outage, ...text } = strings;
+  const need = (key, texts, count) => {
+    const full = Array.isArray(texts) && texts.length === count && texts.every((s) => typeof s === "string" && s.trim());
+    if (!full) throw new Error(`site/src/${lang}.json has no "${key}"`);
+  };
+  for (const key of ["down", "up", "replay"]) need(`notes.${key}`, notes?.[key], 3);
+  need("outage.node", [outage?.node], 1);
+  for (const key of ["killed", "refused", "back", "text"]) need(`outage.${key}`, outage?.[key], 2);
   const values = {
     ...text,
     repo: "https://github.com/rrambul/shardwave",

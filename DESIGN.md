@@ -190,7 +190,7 @@ Two machines and the message between them. On a 32 by 32 grid:
 - Machines: `M6 2V30M26 2V30`, stroke 5, in the text colour.
 - Message: `M8 6 24 13 8 20 24 27`, stroke 4, bevel joins, magenta (#ff7fb0 on ink).
 
-It is 26px beside "Shardwave" in weight 800, 24px. The favicon is the mark at 75% on a ground square. The source is `shape()` in `site/build.mjs`, which makes the header, footer and favicon versions. `site/src/og.html` has its own copy: change both, then take `site/assets/og.png` again (a 1200 by 630 screenshot of that file).
+It is 26px beside "Shardwave" in weight 800, 24px. The favicon is the mark at 75% on a ground square. The source is `shape()` in `site/assets/diagram.js`. `site/build.mjs` uses it for the header, footer and favicon versions, and `site/src/og.html` for the link preview. After a change, take `site/assets/og.png` again (a 1200 by 630 screenshot of `og.html`).
 
 ### Buttons
 
@@ -202,7 +202,7 @@ Kill and copy appear only when JavaScript runs.
 
 ### Links and focus
 
-Links keep the text colour with a 2px underline, 4px on hover. Navigation links have no underline until hover (3px); the current language keeps it. Focus is a 3px outline in the current colour.
+Links keep the text colour with a 2px underline, 4px on hover. Navigation links have no underline until hover (3px); the current language keeps it. Focus is a 3px outline in the current colour. On the main button, the skip link and the kill button it is ink, because their text is white and the ring falls on the ground. Inside a code block it is ground, and the ring of the block itself is drawn 6px inside its edge.
 
 ### Diagrams
 

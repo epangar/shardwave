@@ -12,7 +12,7 @@
   "navResults": "Results",
   "navRun": "Run it",
   "langLabel": "Language",
-  "langSwitch": "<a href=\"./\" aria-current=\"page\">EN</a><a href=\"pt/\" hreflang=\"pt-BR\" lang=\"pt-BR\" aria-label=\"Português\">PT</a>",
+  "langSwitch": "<a href=\"./\" aria-current=\"page\">EN</a><a href=\"pt/\" hreflang=\"pt-BR\" lang=\"pt-BR\" aria-label=\"PT, Português\">PT</a>",
   "heroTitle": "One model, passed between machines.",
   "heroLede": "Shardwave is an early, open-source project in Go. It cuts a language model by layers so that each part can run on a different computer. In the diagram, time runs down: every slanted line is a message, and one trip through all the nodes makes one token.",
   "heroAction": "Run it yourself",
@@ -35,7 +35,7 @@
   "w4": "back: the activation after layer 7",
   "w5": "to node C: the same activation",
   "w6": "back: a score for each of the 50,257 tokens that GPT-2 knows",
-  "wireAfter": "All those scores serve to pick one token, and they are 94% of the bytes. Picking the token on the last node would remove most of that traffic. It is not built yet.",
+  "wireAfter": "All those scores serve to pick one token, and they are 94% of the bytes. At temperature 0, the default, the last node now picks the token itself and returns only 8 bytes. At a higher temperature the scores still travel, as drawn here.",
   "failTitle": "Kill a stage. The text goes on.",
   "failLede": "Each node keeps the memory of the text for its own layers, and that memory is lost with it. The tokens are not lost: the node that generates still has them and can send them again. It keeps trying for 2 minutes, unless you set another limit.",
   "c1": "A worker dies",
@@ -43,10 +43,10 @@
   "c2": "A worker hangs",
   "c2d": "After 60 seconds without an answer the node kills it, then starts it again.",
   "c3": "A node dies or goes silent",
-  "c3d": "Silence is noticed after 6 seconds. The same address is dialed again until a node answers there.",
+  "c3d": "Silence is noticed after 6 seconds. The same address is dialed again until a node answers there, or the next one if you gave several.",
   "c4": "The node that generates dies",
   "c4d": "The generation is lost. Only that node had the tokens.",
-  "failAfter": "In three such runs the text paused for 3.4 to 6.8 seconds, and all 1,396 bytes came out the same as without the kill. The waits between retries grow, so the text goes on a little after the worker is back. In rare cases, when two tokens score almost the same, the text can differ. <a href=\"https://github.com/rrambul/shardwave/blob/main/docs/experiments/002-losing-a-stage.md\">See the runs</a>, and <a href=\"https://github.com/rrambul/shardwave/blob/main/cmd/shardwave/recovery_unix_test.go\">the tests</a> that kill and freeze real processes.",
+  "failAfter": "In three such runs the text paused for 2.6 to 5.7 seconds, and all 1,396 bytes came out the same as without the kill. The waits between retries grow to 1 second, so the text goes on a little after the worker is back. In rare cases, when two tokens score almost the same, the text can differ. <a href=\"https://github.com/rrambul/shardwave/blob/main/docs/experiments/002-losing-a-stage.md\">See the runs</a>, and <a href=\"https://github.com/rrambul/shardwave/blob/main/cmd/shardwave/recovery_unix_test.go\">the tests</a> that kill and freeze real processes.",
   "resTitle": "Splitting costs some speed.",
   "resLede": "A model that fits on one machine runs faster there. The split is for models that do not fit. These two do fit, which is why the cost can be measured.",
   "resCaption": "Tokens per second, higher is faster",
@@ -61,7 +61,7 @@
   "n2": "Windows with an NVIDIA GPU",
   "n3": "A model too large for one machine, which is the goal",
   "n4": "Encryption. Until then, run it only on a network you trust",
-  "n5": "Moving a lost stage to another node",
+  "n5": "Finding another node for a lost stage without being told its address",
   "runTitle": "Run GPT-2 in two halves.",
   "runLede": "You need Go 1.27 and <a href=\"https://docs.astral.sh/uv/\">uv</a>. The first run downloads PyTorch and the weights. So far it has only been run on a Mac.",
   "copy": "Copy",
@@ -108,15 +108,15 @@
       "worker killed"
     ],
     "refused": [
-      "0–3.2 s",
-      "refused 6 times"
+      "0–4.6 s",
+      "refused 8 times"
     ],
     "back": [
-      "5.0 s",
+      "4.7 s",
       "worker is back"
     ],
     "text": [
-      "6.8 s",
+      "5.7 s",
       "text goes on"
     ]
   }
