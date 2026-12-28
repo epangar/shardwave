@@ -77,6 +77,7 @@ func runFake(mode string) int {
 	layers := fs.String("layers", "", "")
 	model := fs.String("model", "", "")
 	device := fs.String("device", "", "")
+	dtype := fs.String("dtype", "", "")
 	_ = fs.Parse(os.Args[1:]) // ExitOnError
 
 	spawn := func(mode string) *exec.Cmd {
@@ -90,7 +91,7 @@ func runFake(mode string) int {
 	}
 	switch mode {
 	case modeCrash:
-		fmt.Fprintf(os.Stderr, "cannot load %s %s on %s\n", *model, *layers, *device)
+		fmt.Fprintf(os.Stderr, "cannot load %s %s on %s in %s\n", *model, *layers, *device, *dtype)
 		return 3
 	case modeParent:
 		_ = spawn(modeServe).Wait() // the status of the child does not matter here

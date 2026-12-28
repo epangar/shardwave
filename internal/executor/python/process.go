@@ -32,7 +32,7 @@ func startProcess(ctx context.Context, cfg Config, addr string, token [32]byte) 
 	// The worker outlives the start, so only kill ends this context.
 	ctx, kill := context.WithCancel(context.WithoutCancel(ctx))
 	args := slices.Concat(cfg.Command[1:], []string{
-		"--connect", addr, "--model", cfg.Model, "--layers", cfg.Layers, "--device", cfg.Device,
+		"--connect", addr, "--model", cfg.Model, "--layers", cfg.Layers, "--device", cfg.Device, "--dtype", cfg.DType,
 	})
 
 	p := &process{kill: kill, exited: make(chan struct{})}

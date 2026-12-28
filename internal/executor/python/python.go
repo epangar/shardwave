@@ -20,6 +20,7 @@ import (
 
 const (
 	defaultStartTimeout    = 10 * time.Minute // the first start may download weights
+	defaultRestartTimeout  = time.Minute      // the weights are on disk by then
 	defaultRequestTimeout  = time.Minute
 	defaultCloseGrace      = 5 * time.Second
 	defaultRestartDelay    = time.Second
@@ -37,8 +38,13 @@ type Config struct {
 	Model        string
 	Layers       string        // half-open range, "A:B"
 	Device       string        // default: auto
+	DType        string        // of the parameters and the KV cache, f32 or bf16; default: f32
 	Stderr       io.Writer     // the worker's logs; nil discards them
 	StartTimeout time.Duration // default: 10 minutes
+
+	// RestartTimeout replaces StartTimeout when Supervise starts a worker again.
+	// Default: 60 seconds.
+	RestartTimeout time.Duration
 
 	// RequestTimeout is how long the worker may owe answers without giving one
 	// before it counts as hung and is killed. Default: 60 seconds.
@@ -57,10 +63,14 @@ func (c Config) withDefaults() Config {
 	if c.Device == "" {
 		c.Device = "auto"
 	}
+	if c.DType == "" {
+		c.DType = "f32"
+	}
 	if c.Stderr == nil {
 		c.Stderr = io.Discard
 	}
 	c.StartTimeout = cmp.Or(c.StartTimeout, defaultStartTimeout)
+	c.RestartTimeout = cmp.Or(c.RestartTimeout, defaultRestartTimeout)
 	c.RequestTimeout = cmp.Or(c.RequestTimeout, defaultRequestTimeout)
 	c.closeGrace = cmp.Or(c.closeGrace, defaultCloseGrace)
 	c.restartDelay = cmp.Or(c.restartDelay, defaultRestartDelay)
