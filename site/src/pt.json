@@ -20,7 +20,7 @@
   "head0": "generate",
   "nodeWord": "nó",
   "layersWord": "camadas",
-  "kil": "Matar o worker",
+  "kill": "Matar o worker",
   "again": "Recomeçar",
   "capNormal": "O GPT-2 tem 12 camadas, quatro em cada nó. O nó que gera o texto envia todos os pedidos e recebe todas as respostas.",
   "capKilled": "O nó B recusa os pedidos enquanto o worker reinicia, e cada nova tentativa recomeça do primeiro token. Quando o B volta, o texto continua de onde parou.",
