@@ -45,7 +45,7 @@ func TestGenerate(t *testing.T) {
 		if got != want {
 			t.Errorf("split over two nodes, %q: printed %q, want %q", args, got, want)
 		}
-		for _, part := range []string{"5 prompt tokens, 40 generated", "prefill", "m/0:2", "m/2:4"} {
+		for _, part := range []string{"5 prompt tokens, 40 generated", "prefill", "m/0:2", "m/2:4/next", " bytes in, 8 out"} {
 			if !strings.Contains(summary, part) {
 				t.Errorf("%q: summary %q does not mention %q", args, summary, part)
 			}
@@ -97,10 +97,11 @@ func TestWorkerThatCannotLoad(t *testing.T) {
 		{"bench", "--prompt", "x", "--stages", "m/0:4@local"},
 	} {
 		var log logBuffer
+		args = append(args, "--dtype", "bf16")
 		if got := run(t.Context(), args, io.Discard, &log); got != 1 {
 			t.Errorf("run(%q) = %d, want 1", args, got)
 		}
-		if got := log.String(); !strings.Contains(got, "no such layers") || strings.Contains(got, "retry") {
+		if got := log.String(); !strings.Contains(got, "no such layers in bf16") || strings.Contains(got, "retry") {
 			t.Errorf("run(%q) logged %q, want the reason and no retry", args, got)
 		}
 	}
@@ -119,6 +120,9 @@ func checkBench(t *testing.T, log *logBuffer, device string, bytesPerToken int, 
 	if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
 		t.Fatal(err)
 	}
+	if r.DType != "f32" {
+		t.Errorf("dtype = %q, want f32", r.DType)
+	}
 	if len(r.Measurements) != 4 || r.PromptTokens == 0 {
 		t.Fatalf("got %d measurements of %d prompt tokens, want 4 of some", len(r.Measurements), r.PromptTokens)
 	}
@@ -135,6 +139,9 @@ func checkBench(t *testing.T, log *logBuffer, device string, bytesPerToken int, 
 		}
 		if got := m.Stages[1].BytesIn.Last; got != want {
 			t.Errorf("cache %v: last step sent %d bytes to stage 1, want %d", m.Cache, got, want)
+		}
+		if got := m.Stages[1].BytesOut; got.Prefill != 8 || got.Last != 8 {
+			t.Errorf("cache %v: stage 1 returned %d bytes, then %d, want 8 for a token", m.Cache, got.Prefill, got.Last)
 		}
 	}
 }

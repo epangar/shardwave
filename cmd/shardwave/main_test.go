@@ -95,7 +95,9 @@ func TestUsage(t *testing.T) {
 		says string
 	}{
 		{"no command", nil, 2, "usage: shardwave"},
-		{"unknown command", []string{"dance"}, 2, "usage: shardwave"},
+		{"unknown command", []string{"dance"}, 2, "unknown command \"dance\"\nusage: shardwave"},
+		{"short help without a command", []string{"-h"}, 0, "usage: shardwave"},
+		{"long help without a command", []string{"--help"}, 0, "usage: shardwave"},
 		{"help", []string{"node", "-h"}, 0, "-listen"},
 		{"unknown flag", []string{"node", "--nope"}, 2, "-nope"},
 		{"stray argument", []string{"node", "extra"}, 2, `"extra"`},
@@ -104,13 +106,28 @@ func TestUsage(t *testing.T) {
 		{"no tokens", []string{"generate", "--prompt", "x", "--max-tokens", "0"}, 2, "--max-tokens"},
 		{"stage without place", []string{"generate", "--prompt", "x", "--stages", "m/0:1"}, 2, "m/0:1"},
 		{"gap", []string{"generate", "--prompt", "x", "--stages", "m/0:4@local,m/6:12@local"}, 2, "want 4"},
+		{"local and a node", []string{"generate", "--prompt", "x", "--stages", "m/0:1@h:1+local"}, 2, "local cannot be combined"},
+		{"missing address", []string{"generate", "--prompt", "x", "--stages", "m/0:1@h:1+"}, 2, "next to a + is missing"},
+		{"same address twice", []string{"generate", "--prompt", "x", "--stages", "m/0:1@h:1+h:2+h:1"}, 2, "h:1 is there twice"},
+		{"bench with two addresses", []string{"bench", "--prompt", "x", "--stages", "m/0:1@h:1+h:2"}, 2, `stage "m/0:1" has several addresses`},
+		{"baseline with two addresses", []string{"bench", "--prompt", "x", "--stages", "m/0:1@local", "--baseline", "m/0:1@h:1+h:2"}, 2, `stage "m/0:1" has several addresses`},
 		{"bad temperature", []string{"generate", "--prompt", "x", "--stages", "m/0:1@local", "--temperature", "-1"}, 2, "temperature -1"},
 		{"bad address", []string{"node", "--listen", "not an address"}, 1, "not an address"},
 		{"bad baseline", []string{"bench", "--prompt", "x", "--stages", "m/0:1@local", "--baseline", "m"}, 2, `"m"`},
+		{"gap in the baseline", []string{"bench", "--prompt", "x", "--stages", "m/0:1@local", "--baseline", "n/1:2@local"}, 2, `--baseline: pipeline: stage "n/1:2" starts at layer 1`},
+		{"empty baseline", []string{"bench", "--prompt", "x", "--stages", "m/0:1@local", "--baseline", ","}, 2, "--baseline has no stages"},
 		{"one token bench", []string{"bench", "--prompt", "x", "--stages", "m/0:1@local", "--max-tokens", "1"}, 2, "--max-tokens"},
 		{"no time for a worker", []string{"node", "--stage-timeout", "0"}, 2, "--stage-timeout"},
 		{"no time for a stage", []string{"generate", "--prompt", "x", "--stages", "m/0:1@local", "--stage-timeout", "-1s"}, 2, "--stage-timeout"},
-		{"negative retry", []string{"generate", "--prompt", "x", "--stages", "m/0:1@local", "--retry-for", "-1s"}, 2, "RetryFor"},
+		{"negative retry", []string{"generate", "--prompt", "x", "--stages", "m/0:1@local", "--retry-for", "-1s"}, 2, "--retry-for is -1s"},
+		{"node on an unknown device", []string{"node", "--serve", "m/0:1", "--device", "gpu"}, 2, `--device is "gpu", want auto, cpu, mps or cuda`},
+		{"generate on an unknown device", []string{"generate", "--prompt", "x", "--stages", "m/0:1@local", "--device", "gpu"}, 2, `--device is "gpu", want auto, cpu, mps or cuda`},
+		{"node with an unknown dtype", []string{"node", "--serve", "m/0:1", "--dtype", "f16"}, 2, `--dtype is "f16", want f32 or bf16`},
+		{"generate with an unknown dtype", []string{"generate", "--prompt", "x", "--stages", "m/0:1@local", "--dtype", "f16"}, 2, `--dtype is "f16", want f32 or bf16`},
+		{"mdns on the default address", []string{"node", "--mdns"}, 2, "such as 0.0.0.0:7000, not 127.0.0.1:7000"},
+		{"mdns on localhost", []string{"node", "--mdns", "--listen", "localhost:7001"}, 2, "such as 0.0.0.0:7001"},
+		{"mdns on one IPv6 address", []string{"node", "--mdns", "--listen", "[2001:db8::1]:7001"}, 2, "such as 0.0.0.0:7001"},
+		{"mdns on a bad address", []string{"node", "--mdns", "--listen", "7001"}, 2, "--listen"},
 		{"bad stage", []string{"node", "--serve", "nonsense"}, 1, "nonsense"},
 	}
 	for _, tt := range tests {
@@ -123,6 +140,14 @@ func TestUsage(t *testing.T) {
 				t.Errorf("run(%q) printed %q, want it to mention %q", tt.args, stderr.String(), tt.says)
 			}
 		})
+	}
+}
+
+func TestCheckReachable(t *testing.T) {
+	for _, listen := range []string{":7000", "0.0.0.0:7000", "[::]:7000", "192.0.2.1:7000"} {
+		if err := checkReachable(listen); err != nil {
+			t.Errorf("checkReachable(%q) = %v", listen, err)
+		}
 	}
 }
 
@@ -287,6 +312,10 @@ func TestCompare(t *testing.T) {
 	}
 	if _, err := compare(result([]int64{1}, []float32{0}), ref); err == nil {
 		t.Error("compare() of different vocabularies: no error")
+	}
+	none := result([]int64{1}, []float32(nil))
+	if _, err := compare(none, none); err == nil {
+		t.Error("compare() without logits: no error")
 	}
 }
 

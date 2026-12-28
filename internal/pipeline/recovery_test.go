@@ -144,6 +144,9 @@ func (s *lossyStage) run(req executor.Request) (protocol.Tensor, error) {
 	if len(seq) >= s.model.length {
 		logits[len(vocab)] = 1000
 	}
+	if req.Stage == layers1+"/next" {
+		return protocol.NewI64([]int64{int64(slices.Index(logits, slices.Max(logits)))}, 1), nil
+	}
 	return protocol.NewF32(logits, 1, len(logits)), nil
 }
 
@@ -284,10 +287,18 @@ func TestRecoversFromAnyLostRequest(t *testing.T) {
 	}
 	for _, text := range texts {
 		for _, useCache := range []bool{true, false} {
-			for _, temperature := range []float64{0, 1} {
+			for _, pick := range []struct {
+				name        string
+				temperature float64
+				keepLogits  bool
+			}{
+				{"on the last stage", 0, false},
+				{"from logits", 0, true},
+				{"at random", 1, true},
+			} {
 				opts := Options{
-					MaxTokens: text.tokens, UseCache: useCache, Temperature: temperature, Seed: 3,
-					KeepLogits: true, StageTimeout: timeout, RetryFor: time.Minute,
+					MaxTokens: text.tokens, UseCache: useCache, Temperature: pick.temperature, Seed: 3,
+					KeepLogits: pick.keepLogits, StageTimeout: timeout, RetryFor: time.Minute,
 				}
 				length := math.MaxInt
 				if text.eos {
@@ -295,7 +306,7 @@ func TestRecoversFromAnyLostRequest(t *testing.T) {
 					opts.MaxTokens++
 				}
 				for _, fault := range faults {
-					name := fmt.Sprintf("%s/cache %t/temperature %v/%s", text.name, useCache, temperature, fault.name)
+					name := fmt.Sprintf("%s/cache %t/%s/%s", text.name, useCache, pick.name, fault.name)
 					t.Run(name, func(t *testing.T) {
 						t.Parallel()
 						synctest.Test(t, func(t *testing.T) {
@@ -303,6 +314,9 @@ func TestRecoversFromAnyLostRequest(t *testing.T) {
 							if want.err != nil || len(want.Tokens) != text.tokens || want.Recoveries != 0 {
 								t.Fatalf("undisturbed run: %d tokens, %d recoveries, error %v", len(want.Tokens), want.Recoveries, want.err)
 							}
+							withLogits := opts
+							withLogits.KeepLogits = true
+							checkSameText(t, want, (&lossyModel{length: length, latency: latency}).generate(t.Context(), t, text.prompt, withLogits, nil))
 							for lost, stage := range want.requests {
 								m := &lossyModel{length: length, latency: latency}
 								m.fault = func(ctx context.Context, n int, s *lossyStage, req executor.Request) error {
@@ -459,7 +473,10 @@ func TestGivesUpAfterRetryFor(t *testing.T) {
 				if last := fmt.Sprintf("attempt at %d", len(got.requests)-1); !strings.Contains(got.err.Error(), last) {
 					t.Errorf("Generate() = %v, want the last error, %s", got.err, last)
 				}
-				want := seconds(0, 0.1, 0.3, 0.7, 1.5, 3.1, 6.3, 11.3, 16.3, 21.3, 26.3)
+				want := seconds(0, 0.1, 0.3, 0.7, 1.5)
+				for s := 2.5; s < 30; s++ {
+					want = append(want, seconds(s)...)
+				}
 				if !slices.Equal(got.retryAt, want) {
 					t.Errorf("retried after failures at %v, want %v", got.retryAt, want)
 				}
@@ -537,12 +554,13 @@ func TestRetryForStartsOverWithProgress(t *testing.T) {
 		if got.Recoveries != 4 {
 			t.Errorf("Recoveries = %d, want one per step", got.Recoveries)
 		}
-		// Attempts at 0, 0.1, 0.3, 0.7, 1.5, 3.1 and 6.3 s fail, for each step.
-		if len(got.retryAt) != 4*7 {
-			t.Fatalf("%d retries, want 28", len(got.retryAt))
+		// Attempts at 0, 0.1, 0.3, 0.7, 1.5 s and then each second to 7.5 s fail,
+		// for each step.
+		if len(got.retryAt) != 4*11 {
+			t.Fatalf("%d retries, want 44", len(got.retryAt))
 		}
 		for i := range 4 {
-			outage := got.retryAt[7*i : 7*i+7]
+			outage := got.retryAt[11*i : 11*i+11]
 			if d := outage[1] - outage[0]; d != minRetryDelay {
 				t.Errorf("outage %d: first delay %v, want %v", i, d, minRetryDelay)
 			}
@@ -590,6 +608,26 @@ func TestStageTimeout(t *testing.T) {
 			got := m.generate(ctx, t, shortRun, Options{MaxTokens: 5, StageTimeout: time.Minute, RetryFor: time.Hour}, nil)
 			if !errors.Is(got.err, context.DeadlineExceeded) || errors.Is(got.err, ErrStageTimeout) || got.took != time.Second || len(got.retries) != 0 {
 				t.Errorf("Generate() = %v after %v and %d retries, want DeadlineExceeded after 1s", got.err, got.took, len(got.retries))
+			}
+		})
+	})
+	t.Run("a deadline of the caller that passes before the request returns wins", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Minute+time.Millisecond)
+			defer cancel()
+			m := &lossyModel{length: math.MaxInt}
+			m.fault = func(limited context.Context, n int, _ *lossyStage, _ executor.Request) error {
+				if n < 6 {
+					return nil
+				}
+				<-limited.Done()
+				<-ctx.Done()
+				return limited.Err()
+			}
+			// RetryFor stays 0: a retry would end with the caller's error in any case.
+			got := m.generate(ctx, t, shortRun, Options{MaxTokens: 5, StageTimeout: time.Minute}, nil)
+			if !errors.Is(got.err, context.DeadlineExceeded) || errors.Is(got.err, ErrStageTimeout) || got.took != time.Minute+time.Millisecond {
+				t.Errorf("Generate() = %v after %v, want DeadlineExceeded after 1m0.001s", got.err, got.took)
 			}
 		})
 	})

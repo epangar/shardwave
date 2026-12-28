@@ -24,12 +24,13 @@ import (
 )
 
 // Config is what a Node is made of. Discovery, Local and Logger are optional.
-// The node keeps dialling the peers of Discovery whenever they are not connected.
+// The node asks every Discovery again and again, and keeps dialling a peer that
+// is not connected for as long as one of them finds it.
 // To accept peers, call Listen on the transport before Run.
 type Config struct {
 	ID        peer.ID
 	Transport transport.Transport
-	Discovery transport.Discovery
+	Discovery []transport.Discovery
 	Local     executor.Executor // nil if this node serves no stages
 	Logger    *slog.Logger
 }
@@ -55,9 +56,10 @@ type Node struct {
 	mu       sync.Mutex
 	started  bool
 	peers    map[peer.ID]Peer
-	changed  chan struct{}      // closed and replaced when peers changes
-	seen     map[string]peer.ID // who answered last at an address
-	dials    map[string]*dial   // in progress, by address
+	changed  chan struct{}                 // closed and replaced when peers changes
+	seen     map[string]peer.ID            // who answered last at an address
+	dials    map[string]*dial              // in progress, by address
+	keeping  map[string]context.CancelFunc // ends the keepConnected of an address
 	nextID   uint64
 	pending  map[uint64]call
 	running  map[*execution]struct{}
@@ -86,6 +88,7 @@ func New(cfg Config) *Node {
 		changed:   make(chan struct{}),
 		seen:      make(map[string]peer.ID),
 		dials:     make(map[string]*dial),
+		keeping:   make(map[string]context.CancelFunc),
 		pending:   make(map[uint64]call),
 		running:   make(map[*execution]struct{}),
 		sessions:  make(map[executor.Session]*session),
@@ -149,8 +152,8 @@ func (n *Node) Connect(ctx context.Context, addr string) (peer.ID, error) {
 
 // serve returns after the receive loop has exited.
 func (n *Node) serve(ctx context.Context) error {
-	if n.cfg.Discovery != nil {
-		n.wg.Go(func() { n.connectDiscovered(ctx) })
+	if len(n.cfg.Discovery) > 0 {
+		n.wg.Go(func() { n.discover(ctx) })
 	}
 
 	messages := make(chan transport.Message)
@@ -228,17 +231,6 @@ func (n *Node) shutdown(ctx context.Context) error {
 			}
 			return nil
 		}
-	}
-}
-
-func (n *Node) connectDiscovered(ctx context.Context) {
-	addrs, err := n.cfg.Discovery.Peers(ctx)
-	if err != nil {
-		n.log.Error("discovery failed", "err", err)
-		return
-	}
-	for _, addr := range addrs {
-		n.wg.Go(func() { n.keepConnected(ctx, addr) })
 	}
 }
 

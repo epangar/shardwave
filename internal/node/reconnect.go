@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/rrambul/shardwave/internal/executor"
@@ -15,6 +16,8 @@ import (
 const (
 	minRedialDelay = time.Second
 	maxRedialDelay = 30 * time.Second
+
+	discoveryInterval = 10 * time.Second
 )
 
 // dial is a connection attempt that every caller who needs it waits for.
@@ -42,7 +45,11 @@ func (r *remoteAt) Execute(ctx context.Context, req executor.Request) (executor.
 	id, err := r.node.reach(ctx, r.addr)
 	switch {
 	case err == nil:
-		return r.node.Remote(id).Execute(ctx, req)
+		resp, err := r.node.Remote(id).Execute(ctx, req)
+		if err != nil {
+			return executor.Response{}, fmt.Errorf("%s: %w", r.addr, err)
+		}
+		return resp, nil
 	case ctx.Err() != nil || errors.Is(err, transport.ErrClosed):
 		return executor.Response{}, err
 	default:
@@ -107,13 +114,88 @@ func (n *Node) sawPeer(addr string, id peer.ID) {
 	n.seen[addr] = id
 }
 
+// discover keeps the node connected to the peers that cfg.Discovery finds.
+func (n *Node) discover(ctx context.Context) {
+	failing := make([]bool, len(n.cfg.Discovery))
+	for {
+		var found []string
+		for i, d := range n.cfg.Discovery {
+			addrs, err := d.Peers(ctx)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil && !failing[i] {
+				n.log.Error("discovery failed, asking until it works", "err", err)
+			}
+			failing[i] = err != nil
+			n.keep(ctx, addrs) // now, because the next one may take a while
+			found = append(found, addrs...)
+		}
+		if !slices.Contains(failing, true) {
+			n.keepOnly(found)
+		}
+		select {
+		case <-time.After(discoveryInterval):
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// keep starts keepConnected for each address that has none.
+func (n *Node) keep(ctx context.Context, addrs []string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for _, addr := range addrs {
+		if n.keeping[addr] != nil {
+			continue
+		}
+		loop, stop := context.WithCancel(ctx)
+		n.keeping[addr] = stop
+		n.wg.Go(func() {
+			defer stop()
+			n.keepConnected(loop, addr)
+		})
+	}
+}
+
+// keepOnly gives up the addresses that are not in found and lead to nobody.
+func (n *Node) keepOnly(found []string) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for addr, stop := range n.keeping {
+		if !slices.Contains(found, addr) && !n.peers[n.seen[addr]].Connected {
+			stop()
+			delete(n.keeping, addr)
+		}
+	}
+}
+
+// yield gives up addr if another address that the node keeps leads to the same
+// peer. While addr is found, keep tries it again, so it can replace the other
+// one once that no longer works.
+func (n *Node) yield(addr string, id peer.ID) bool {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	for other := range n.keeping {
+		if other != addr && n.seen[other] == id {
+			delete(n.keeping, addr)
+			return true
+		}
+	}
+	return false
+}
+
 // keepConnected dials addr whenever the peer there is not connected, until ctx
-// ends.
+// ends or another address leads to that peer.
 func (n *Node) keepConnected(ctx context.Context, addr string) {
 	delay, failing := minRedialDelay, false
 	for ctx.Err() == nil {
 		id, err := n.reach(ctx, addr)
 		if ctx.Err() != nil {
+			return
+		}
+		if err == nil && n.yield(addr, id) {
 			return
 		}
 		switch {

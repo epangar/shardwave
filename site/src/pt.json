@@ -35,7 +35,7 @@
   "w4": "de volta: a ativação depois da camada 7",
   "w5": "para o nó C: a mesma ativação",
   "w6": "de volta: uma pontuação para cada um dos 50.257 tokens que o GPT-2 conhece",
-  "wireAfter": "Todas essas pontuações servem para escolher um único token, e são 94% dos bytes. Escolher o token no último nó eliminaria a maior parte desse tráfego. Isso ainda não foi feito.",
+  "wireAfter": "Todas essas pontuações servem para escolher um único token, e são 94% dos bytes. Com temperatura 0, que é o padrão, o último nó agora escolhe o token e devolve só 8 bytes. Com temperatura maior, as pontuações ainda viajam, como no desenho.",
   "failTitle": "Derrube um estágio. O texto continua.",
   "failLede": "Cada nó guarda a memória do texto para as suas camadas, e ela se perde quando o nó morre. Os tokens não se perdem: o nó que gera o texto ainda os tem e pode enviá-los de novo. Ele continua tentando por 2 minutos, a menos que você defina outro limite.",
   "c1": "Um worker morre",
@@ -43,10 +43,10 @@
   "c2": "Um worker trava",
   "c2d": "Após 60 segundos sem resposta, o nó encerra o worker e inicia outro.",
   "c3": "Um nó morre ou fica em silêncio",
-  "c3d": "O silêncio é notado após 6 segundos. O generate tenta se conectar ao mesmo endereço até um nó responder ali.",
+  "c3d": "O silêncio é notado após 6 segundos. O generate tenta se conectar ao mesmo endereço até um nó responder ali, ou ao próximo, se você indicou vários.",
   "c4": "O nó que gera o texto morre",
   "c4d": "A geração se perde. Só esse nó tinha os tokens.",
-  "failAfter": "Em três execuções assim, o texto parou de 3,4 a 6,8 segundos, e todos os 1.396 bytes saíram iguais aos de uma execução sem a falha. A espera entre as tentativas cresce, por isso o texto só continua um pouco depois que o worker volta. Em casos raros, quando dois tokens têm pontuações quase iguais, o texto pode mudar. <a href=\"https://github.com/rrambul/shardwave/blob/main/docs/experiments/002-losing-a-stage.md\">Veja as execuções</a> e <a href=\"https://github.com/rrambul/shardwave/blob/main/cmd/shardwave/recovery_unix_test.go\">os testes</a> que matam e congelam processos reais (em inglês).",
+  "failAfter": "Em três execuções assim, o texto parou de 2,6 a 5,7 segundos, e todos os 1.396 bytes saíram iguais aos de uma execução sem a falha. A espera entre as tentativas cresce até 1 segundo, por isso o texto só continua um pouco depois que o worker volta. Em casos raros, quando dois tokens têm pontuações quase iguais, o texto pode mudar. <a href=\"https://github.com/rrambul/shardwave/blob/main/docs/experiments/002-losing-a-stage.md\">Veja as execuções</a> e <a href=\"https://github.com/rrambul/shardwave/blob/main/cmd/shardwave/recovery_unix_test.go\">os testes</a> que matam e congelam processos reais (em inglês).",
   "resTitle": "Dividir custa um pouco de velocidade.",
   "resLede": "Um modelo que cabe em uma máquina roda mais rápido nela. A divisão serve para os que não cabem. Estes dois cabem, e por isso dá para medir o custo.",
   "resCaption": "Tokens por segundo: quanto maior, mais rápido",
@@ -61,7 +61,7 @@
   "n2": "Windows com GPU da NVIDIA",
   "n3": "Um modelo grande demais para uma máquina, que é o objetivo",
   "n4": "Criptografia. Até lá, use só em uma rede de confiança",
-  "n5": "Mover um estágio perdido para outro nó",
+  "n5": "Achar outro nó para um estágio perdido sem que você indique o endereço",
   "runTitle": "Rode o GPT-2 em duas metades.",
   "runLede": "Você precisa do Go 1.27 e do <a href=\"https://docs.astral.sh/uv/\">uv</a>. A primeira execução baixa o PyTorch e os pesos. Até agora, o projeto só rodou em um Mac.",
   "copy": "Copiar",
@@ -108,15 +108,15 @@
       "worker morto"
     ],
     "refused": [
-      "0–3,2 s",
-      "6 recusas"
+      "0–4,6 s",
+      "8 recusas"
     ],
     "back": [
-      "5,0 s",
+      "4,7 s",
       "worker de volta"
     ],
     "text": [
-      "6,8 s",
+      "5,7 s",
       "texto continua"
     ]
   }

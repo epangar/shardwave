@@ -36,7 +36,8 @@ type Message struct {
 	Payload []byte
 }
 
-// Discovery finds addresses to hand to Transport.Connect.
+// Discovery finds addresses to hand to Transport.Connect. Peers returns those
+// that it can find now, so later calls may return others.
 type Discovery interface {
 	Peers(ctx context.Context) ([]string, error)
 }

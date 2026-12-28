@@ -6,22 +6,26 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/rrambul/shardwave/internal/discovery/mdns"
 	"github.com/rrambul/shardwave/internal/discovery/static"
 	"github.com/rrambul/shardwave/internal/executor"
 	"github.com/rrambul/shardwave/internal/executor/python"
 	"github.com/rrambul/shardwave/internal/node"
 	"github.com/rrambul/shardwave/internal/peer"
+	"github.com/rrambul/shardwave/internal/transport"
 	"github.com/rrambul/shardwave/internal/transport/tcp"
 )
 
 const (
 	keyUsage    = "file holding this node's private key, created if missing (default: a new key each run)"
 	deviceUsage = "where local stages run: auto, cpu, mps or cuda"
+	dtypeUsage  = "type of the weights and the KV cache of local stages: f32, or bf16 for half the memory"
 
 	defaultStageTimeout = time.Minute
 )
@@ -30,15 +34,28 @@ func runNode(ctx context.Context, args []string, _, stderr io.Writer, log *slog.
 	fs := newFlags("node", stderr)
 	listen := fs.String("listen", "127.0.0.1:7000", "address to accept peers on")
 	peers := fs.String("peers", "", "comma-separated addresses to connect to")
+	findPeers := fs.Bool("mdns", false, "announce this node on the local network and connect to the nodes found there")
 	key := fs.String("key", "", keyUsage)
 	serve := fs.String("serve", "", "comma-separated stages to serve, such as gpt2/0:6")
 	device := fs.String("device", "auto", deviceUsage)
+	dtype := fs.String("dtype", "f32", dtypeUsage)
 	stageTimeout := fs.Duration("stage-timeout", defaultStageTimeout, "how long a worker may take for a request before it is restarted")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if err := checkStageTimeout(*stageTimeout); err != nil {
 		return usageError(fs, err)
+	}
+	if err := checkDevice(*device); err != nil {
+		return usageError(fs, err)
+	}
+	if err := checkDType(*dtype); err != nil {
+		return usageError(fs, err)
+	}
+	if *findPeers {
+		if err := checkReachable(*listen); err != nil {
+			return usageError(fs, err)
+		}
 	}
 	id, err := loadIdentity(*key)
 	if err != nil {
@@ -47,7 +64,7 @@ func runNode(ctx context.Context, args []string, _, stderr io.Writer, log *slog.
 
 	cfg := node.Config{
 		ID:        id.ID(),
-		Discovery: static.New(splitList(*peers)...),
+		Discovery: []transport.Discovery{static.New(splitList(*peers)...)},
 		Logger:    log,
 	}
 	if ids := splitList(*serve); len(ids) > 0 {
@@ -57,7 +74,7 @@ func runNode(ctx context.Context, args []string, _, stderr io.Writer, log *slog.
 		}
 		log.Info("loading stages", "stages", *serve)
 		var w *workers // not :=, which would hide the err that the defer sets
-		w, err = startWorkers(ctx, stages, python.Config{Device: *device, Stderr: stderr, RequestTimeout: *stageTimeout}, log)
+		w, err = startWorkers(ctx, stages, python.Config{Device: *device, DType: *dtype, Stderr: stderr, RequestTimeout: *stageTimeout}, log)
 		if err != nil {
 			return err
 		}
@@ -70,7 +87,27 @@ func runNode(ctx context.Context, args []string, _, stderr io.Writer, log *slog.
 	}
 	log.Info("listening", "node", id.ID().Short(), "addr", tr.Addr().String())
 	cfg.Transport = tr
+	if *findPeers {
+		responder, err := mdns.Announce(ctx, id.ID(), tr.Addr().(*net.TCPAddr).AddrPort())
+		if err != nil {
+			return errors.Join(err, tr.Close())
+		}
+		defer responder.Close()
+		cfg.Discovery = append(cfg.Discovery, mdns.New(id.ID()))
+	}
 	return node.New(cfg).Run(ctx)
+}
+
+// checkReachable refuses an address that is no use to announce with mDNS.
+func checkReachable(listen string) error {
+	addr, err := net.ResolveTCPAddr("tcp", listen)
+	if err != nil {
+		return fmt.Errorf("--listen: %w", err)
+	}
+	if ip := addr.IP; ip == nil || ip.IsUnspecified() || ip.To4() != nil && !ip.IsLoopback() {
+		return nil
+	}
+	return fmt.Errorf("--mdns needs an IPv4 address in --listen that other machines can reach, such as 0.0.0.0:%d, not %s", addr.Port, listen)
 }
 
 func checkStageTimeout(d time.Duration) error {
@@ -78,6 +115,22 @@ func checkStageTimeout(d time.Duration) error {
 		return fmt.Errorf("--stage-timeout is %v, want more than 0", d)
 	}
 	return nil
+}
+
+func checkDevice(s string) error {
+	switch s {
+	case "auto", "cpu", "mps", "cuda":
+		return nil
+	}
+	return fmt.Errorf("--device is %q, want auto, cpu, mps or cuda", s)
+}
+
+func checkDType(s string) error {
+	switch s {
+	case "f32", "bf16":
+		return nil
+	}
+	return fmt.Errorf("--dtype is %q, want f32 or bf16", s)
 }
 
 func splitList(s string) []string {

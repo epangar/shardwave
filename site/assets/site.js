@@ -32,8 +32,10 @@ render(true);
 outage.innerHTML = drawOutage(width, labels, innerWidth);
 
 const status = document.querySelector("[data-copy-status]");
+let statusTimer; // shared, like the status text
 for (const copy of document.querySelectorAll("[data-copy]")) {
   copy.hidden = false;
+  let labelTimer;
   copy.addEventListener("click", async () => {
     let said = copy.dataset.done;
     try {
@@ -43,9 +45,9 @@ for (const copy of document.querySelectorAll("[data-copy]")) {
     }
     copy.textContent = said;
     status.textContent = said;
-    setTimeout(() => {
-      copy.textContent = copy.dataset.label;
-      status.textContent = "";
-    }, 2000);
+    clearTimeout(labelTimer);
+    clearTimeout(statusTimer);
+    labelTimer = setTimeout(() => (copy.textContent = copy.dataset.label), 2000);
+    statusTimer = setTimeout(() => (status.textContent = ""), 2000);
   });
 }

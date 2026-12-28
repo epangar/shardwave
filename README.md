@@ -48,10 +48,73 @@ bin/shardwave generate --stages gpt2/0:6@local,gpt2/6:12@127.0.0.1:7001 \
 - `shardwave bench` takes the same `--stages`, measures with and without the KV
   cache, and writes JSON to stdout. `--baseline gpt2/0:12@local` measures a
   second placement and compares the logits with it.
+- `shardwave split` works out the ranges for machines with different amounts of
+  memory and prints the `--serve` and `--stages` values to copy.
 
 `shardwave <command> -h` lists the flags. A stage is `model/first:end`, a
 half-open range of layers. Models: `gpt2` (12 layers), `smollm2` (30), and
 `matmul` (test function, any one layer such as `matmul/0:1`; only for `node`).
+
+All nodes need the same version of shardwave. At temperature 0, the default, the
+last stage picks the token and returns 8 bytes instead of a score for every token
+(201,028 bytes for `gpt2`). An older node cannot do that, and
+`generate` stops with an error that says so. `bench` measures the same way; only
+its warm-up fetches the scores, to compare them.
+
+### Splitting by memory
+
+Give `split` the number of layers and the memory of each machine, in stage order
+and all in the same unit:
+
+```sh
+$ bin/shardwave split --model gpt2 --layers 12 --memory local=24,192.168.0.7:7001=12
+node at 192.168.0.7:7001: --serve gpt2/8:12
+generate or bench: --stages gpt2/0:8@local,gpt2/8:12@192.168.0.7:7001
+```
+
+The layers are split in proportion to the memory, and every machine gets at
+least one. Two things are not considered: how fast each machine is, and the token
+embedding, which the first and the last stage hold on top of their layers.
+
+### Half the memory
+
+`--dtype bf16` on `node`, `generate` and `bench` keeps the weights and the KV
+cache of local stages in bfloat16, with 2 bytes per number instead of 4. The
+default is `f32`. Each process decides for its own stages, so give the flag to
+all of them:
+
+```sh
+bin/shardwave node --listen 127.0.0.1:7001 --serve smollm2/15:30 --dtype bf16
+bin/shardwave generate --stages smollm2/0:15@local,smollm2/15:30@127.0.0.1:7001 \
+  --prompt "The capital of France is" --dtype bf16
+```
+
+The weights of `smollm2` take 269 MB instead of 538 MB. Messages between stages
+stay 32-bit, so they are as large as before. On one Mac, five prompts of 256
+greedy tokens gave the same text split and unsplit. That text is often not the
+one of `f32`, and `matmul` has only `f32`.
+
+### Finding nodes on the local network
+
+With `--mdns`, a node announces itself on the local network and connects to the
+nodes it finds there, so nobody has to type an address into `--peers`. Start it
+like this on each machine:
+
+```sh
+bin/shardwave node --mdns --listen 0.0.0.0:7000 --key .shardwave/node.key
+```
+
+It is off by default, and it needs a `--listen` address that other machines can
+reach. The node asks again every 10 s, so it also finds nodes that start later.
+It stops dialling a node that is gone and no longer answers. `--peers` still
+works, alone or together with `--mdns`.
+
+This uses multicast DNS over IPv4. The announcement holds the node's ID, address
+and port, and anybody on the network can ask for it. The firewall has to let in
+UDP port 5353 as well as the port in `--listen`. The node announces itself only
+on the network adapters that are on when it starts, so restart it after you add
+one or turn one on. `generate` and `bench` do not look for nodes: they take the
+addresses in `--stages`.
 
 ### When something fails
 
@@ -60,14 +123,17 @@ the tokens so far through all stages again and continues. The final text is the
 one an undisturbed run would have given, except in the rare case that two tokens
 are so close that rounding decides: the logits after such a prefill differ by
 about 1e-4. [Tests](cmd/shardwave/recovery_test.go) kill and suspend real
-processes and compare the text.
+processes and compare the text. All this is about `f32`: with `--dtype bf16`
+rounding is much coarser, and a recovered text often continues differently.
 
 | What happens | What the node or `generate` does |
 |---|---|
 | A Python worker dies | starts it again, after 1 s at first and at most 30 s |
 | A Python worker hangs | kills it after `--stage-timeout` (default 60s) without an answer, then the same |
-| A node dies or goes silent | `generate` dials the same address until a node answers there; silence is noticed after 6 s |
+| A restarted Python worker hangs while loading | kills it after 60 s without being ready (the first start has 10 minutes), then starts it again |
+| A node dies or goes silent | `generate` dials the same address until a node answers there, or goes on at the next one if the stage has [several](#a-second-node-for-a-stage); silence is noticed after 6 s |
 | A peer in `--peers` is lost | `node` dials it again until it answers |
+| A peer found with `--mdns` is lost | the same, but only for as long as it answers on the network |
 
 `generate --retry-for` (default 2m, 0 turns recovery off) is how long it tries,
 from the first failure since the last progress. Then it exits with 1 and keeps
@@ -80,10 +146,11 @@ a minute.
 Not recovered:
 
 - the loss of `generate` itself, which holds the only copy of the text;
-- a stage that comes back at another address: nothing chooses a replacement;
-- a node that does not answer when `generate` starts, or a local worker that
-  does not start: both fail at once. If the node answers and only its worker is
-  down, `generate` keeps trying as above;
+- a stage that comes back at an address that is not in `--stages`: nothing looks
+  for a replacement;
+- a stage without any node that answers when `generate` starts, or a local worker
+  that does not start: both fail at once. If the node answers and only its worker
+  is down, `generate` keeps trying as above;
 - `bench`, which never retries, because a recovery would spoil the measurement.
 
 Without a KV cache (`--no-cache`, and half of `bench`) a split model sends the
@@ -94,6 +161,35 @@ Peers prove who they are when they connect, and nothing after that is protected:
 traffic is **neither encrypted nor authenticated**, and whoever sits between two
 nodes can read and change it. A node also runs its stages for any peer that can
 reach it. Use it on a network you trust.
+
+Nobody signs what `--mdns` finds either, so any machine on the network can pose
+as a node. The node only connects to it, which gives it nothing that a peer that
+can reach the port does not have already.
+
+#### A second node for a stage
+
+A stage can have several addresses, joined by `+`. Each node must already serve
+the stage, with the same `--dtype`, or the text can change when the stage moves:
+
+```sh
+bin/shardwave generate --prompt "The capital of France is" \
+  --stages gpt2/0:6@local,gpt2/6:12@192.168.0.7:7001+192.168.0.8:7001
+```
+
+- `generate` prefers the first address. When a request there fails in a way that
+  is retried, the next try goes to the next address, round and round, until
+  `--retry-for` ends. It stays on the address that works and does not go back.
+- This also happens when only the worker of the node is down, although the node
+  starts it again.
+- At the start, one address that answers is enough. `generate` logs a warning for
+  each of the others. One that is switched off can delay the start, and each later
+  try there, by 5 s.
+- A node that turns out not to serve the stage is passed over, with a warning. If
+  the other addresses fail too, the error names that node and the stage. If no
+  node serves the stage, `generate` stops at once. A second node is not asked
+  until it is needed, so check its `--serve` yourself.
+- `local` cannot be combined with other addresses, and `bench` refuses several,
+  because it never moves a stage.
 
 ## Across two machines
 

@@ -1,3 +1,4 @@
+import os
 import signal
 import socket
 import sys
@@ -8,6 +9,7 @@ import pytest
 from wire import Node, execute_bytes, request, start_worker
 
 from shardwave_worker import protocol
+from shardwave_worker.__main__ import TOKEN_VAR, take_token
 from shardwave_worker.protocol import ErrorCode, MsgType
 from shardwave_worker.server import serve
 
@@ -73,6 +75,12 @@ def test_release_has_no_answer(node, released):
     assert released == [b"r" * 16]
 
 
+def test_token_is_removed_from_the_environment(monkeypatch):
+    monkeypatch.setenv(TOKEN_VAR, TOKEN.hex())
+    assert take_token() == TOKEN
+    assert TOKEN_VAR not in os.environ
+
+
 def test_process_serves_matmul_until_the_socket_closes():
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(30)
@@ -96,7 +104,7 @@ def test_process_serves_matmul_until_the_socket_closes():
             worker.wait()
     assert worker.returncode == 0
     assert out == ""
-    assert "serving matmul/1:2 on cpu" in err
+    assert "serving matmul/1:2 on cpu in f32" in err
     assert TOKEN.hex() not in err
 
 
@@ -127,6 +135,7 @@ def test_process_ends_quietly_when_the_node_dies_inside_a_message():
         (["--model", "matmul", "--layers", "1:2"], "secret", "32 bytes in hex"),
         (["--model", "matmul", "--layers", "2:2"], TOKEN.hex(), "range A:B"),
         (["--model", "gpt5", "--layers", "0:1"], TOKEN.hex(), "unknown model"),
+        (["--model", "matmul", "--layers", "1:2", "--dtype", "bf16"], TOKEN.hex(), "only in f32"),
         # Nothing listens on port 1.
         (["--model", "matmul", "--layers", "0:1"], TOKEN.hex(), "ConnectionRefusedError"),
     ],

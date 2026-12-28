@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"math/rand/v2"
@@ -244,6 +245,7 @@ type split struct {
 	textArgs []string // for generate, those that change the text
 	genArgs  []string // the others
 	nodeArgs []string
+	spare    string // address of a second node for the stage, if any
 
 	want      string // what the generation has to print
 	addr      string
@@ -259,7 +261,11 @@ func (s *split) run(t *testing.T) {
 	s.want = undisturbed(t, s.model, s.textArgs)
 	s.addr = freeAddr(t)
 	s.startNode(t)
-	s.gen = startGenerate(t, s.model, s.addr, slices.Concat(s.textArgs, s.genArgs))
+	where := s.addr
+	if s.spare != "" {
+		where += "+" + s.spare
+	}
+	s.gen = startGenerate(t, s.model, where, slices.Concat(s.textArgs, s.genArgs))
 	s.gen.stdout.await(t, s.gen.exited, "text", func(text string) bool { return len(text) > len(s.want)/20 })
 }
 
@@ -315,22 +321,97 @@ func TestGenerationSurvivesDeadNode(t *testing.T) {
 	}
 }
 
+func TestGenerationMovesToAnotherNode(t *testing.T) {
+	requireWorker(t)
+	tests := []struct {
+		name string
+		s    split
+	}{
+		{"cache", split{}},
+		{"temperature", split{model: "smollm2", textArgs: []string{"--temperature", "1", "--seed", "1"}}},
+		{"no cache", split{textArgs: []string{"--no-cache", "--max-tokens", "400"}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := &tt.s
+			s.spare = freeAddr(t)
+			model := cmp.Or(s.model, "gpt2")
+			startServing(t, s.spare, "--serve", model+"/2:4")
+			s.run(t)
+			s.node.kill(t) // and nobody starts it again
+			s.checkRecovered(t)
+		})
+	}
+}
+
+// The second address must not keep the generation from going on at the first.
+func TestGenerationReturnsToTheFirstNode(t *testing.T) {
+	requireWorker(t)
+	for _, tt := range []struct {
+		name, serve string
+		kill        bool
+	}{
+		{"second is lost too", "gpt2/2:4", true},
+		{"second serves another stage", "gpt2/0:2", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := &split{spare: freeAddr(t)}
+			second := startServing(t, s.spare, "--serve", tt.serve)
+			s.run(t)
+			if tt.kill {
+				second.kill(t)
+			}
+			s.node.kill(t)
+			s.gen.awaitLog(t, "retrying")
+			s.startNode(t)
+			s.checkRecovered(t)
+		})
+	}
+}
+
 func TestNodeStaysDown(t *testing.T) {
 	requireWorker(t)
-	t.Parallel()
-	s := &split{genArgs: []string{"--retry-for", "2s"}}
-	s.run(t)
-	s.node.kill(t)
-	if got := s.gen.awaitExit(t); got != 1 {
-		t.Errorf("generate exited with %d, want 1", got)
-	}
-	s.checkPartial(t)
-	log := s.gen.stderr.String()
-	last := log[strings.LastIndex(strings.TrimSpace(log), "\n")+1:]
-	for _, part := range []string{"command failed", "gpt2/2:4", s.addr} {
-		if !strings.Contains(last, part) {
-			t.Errorf("last line of the log is %q, want it to mention %q", last, part)
-		}
+	for _, tt := range []struct {
+		name, second string // what the second node serves, if there is one
+		kill         bool
+	}{
+		{"only node", "", false},
+		{"both nodes", "gpt2/2:4", true},
+		{"second serves another stage", "gpt2/0:2", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			s := &split{genArgs: []string{"--retry-for", "2s"}}
+			var second *command
+			if tt.second != "" {
+				s.spare = freeAddr(t)
+				second = startServing(t, s.spare, "--serve", tt.second)
+			}
+			s.run(t)
+			if tt.kill {
+				second.kill(t)
+			}
+			s.node.kill(t)
+			if got := s.gen.awaitExit(t); got != 1 {
+				t.Errorf("generate exited with %d, want 1", got)
+			}
+			s.checkPartial(t)
+			log := s.gen.stderr.String()
+			last := log[strings.LastIndex(strings.TrimSpace(log), "\n")+1:]
+			want := []string{"command failed", "gpt2/2:4", s.addr}
+			if tt.kill {
+				want = want[:2] // the last try was at either of them
+			} else if s.spare != "" {
+				want = append(want, s.spare, "not served here")
+			}
+			for _, part := range want {
+				if !strings.Contains(last, part) {
+					t.Errorf("last line of the log is %q, want it to mention %q", last, part)
+				}
+			}
+		})
 	}
 }
 

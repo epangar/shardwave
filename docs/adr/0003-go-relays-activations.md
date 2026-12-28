@@ -49,7 +49,8 @@ consequences. The decision stands.
   calls each stage and gets its output back (hub and spoke), so an activation
   between two remote stages crosses the network twice. With two stages and the
   first one on the coordinator, which is the test bed, the activation itself
-  crosses once and the logits come back.
+  crosses once and the logits come back (since 2026-12-28 only the token, at
+  temperature 0).
 - A copy costs more than "two extra" suggests. Between two nodes, one tensor is
   written to 7 tensor-sized buffers per one-way hop, workers not counted
   (allocations over 10 calls with 4 MiB tensors). Framing copies its payload,
@@ -70,8 +71,9 @@ retires it. The run over a LAN decides.
 
 That run needs care: `bench` counts network time as overhead, and option 2 would
 not remove it. Subtract the time on the wire before comparing with the line. The
-logits are 98% of the bytes between the nodes, so sampling on the last stage is
-a cheaper first step than a data plane.
+logits were 98% of the bytes between the nodes in that run, so sampling on the
+last stage is a cheaper first step than a data plane. Since 2026-12-28 it is done
+for temperature 0: 8 bytes come back instead of 201028.
 
 ## Reasons
 

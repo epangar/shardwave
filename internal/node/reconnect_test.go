@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -24,22 +25,38 @@ type dialler struct {
 	dials []time.Time
 	logs  bytes.Buffer
 	stop  func() error
+
+	dialMu  sync.Mutex
+	dialled map[string]int // dials by address
 }
 
 func newDialler(t *testing.T, nw *network, peers ...string) *dialler {
 	t.Helper()
-	d := &dialler{tr: nw.host(9, 0)}
-	d.tr.connect = func(context.Context, string) error {
+	return newDiscoverer(t, nw, staticPeers(peers))
+}
+
+func newDiscoverer(t *testing.T, nw *network, discovery ...transport.Discovery) *dialler {
+	t.Helper()
+	d := &dialler{tr: nw.host(9, 0), dialled: make(map[string]int)}
+	d.tr.connect = func(_ context.Context, addr string) error {
+		d.dialMu.Lock()
+		defer d.dialMu.Unlock()
 		d.dials = append(d.dials, time.Now())
+		d.dialled[addr]++
 		return nil
 	}
-	cfg := Config{ID: id(9), Transport: d.tr, Logger: slog.New(slog.NewTextHandler(&d.logs, nil))}
-	if peers != nil {
-		cfg.Discovery = staticPeers(peers)
-	}
-	d.Node = New(cfg)
+	d.Node = New(Config{
+		ID: id(9), Transport: d.tr, Discovery: discovery,
+		Logger: slog.New(slog.NewTextHandler(&d.logs, nil)),
+	})
 	d.stop = start(t, d.Node)
 	return d
+}
+
+func (d *dialler) dialsTo(addr string) int {
+	d.dialMu.Lock()
+	defer d.dialMu.Unlock()
+	return d.dialled[addr]
 }
 
 func (d *dialler) connected(b byte) bool {
@@ -255,6 +272,159 @@ func TestShutdownWhileReconnecting(t *testing.T) {
 	}
 }
 
+// changingPeers is a Discovery whose answer a test sets between two questions.
+type changingPeers struct {
+	mu    sync.Mutex
+	addrs []string
+	err   error
+}
+
+func (c *changingPeers) set(err error, addrs ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.addrs, c.err = addrs, err
+}
+
+func (c *changingPeers) Peers(context.Context) ([]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.addrs, c.err
+}
+
+func TestPeerIsFoundLater(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		nw := newNetwork()
+		found := &changingPeers{}
+		d := newDiscoverer(t, nw, staticPeers{}, found)
+		advance(time.Minute)
+
+		tr, _ := serveNode(t, nw, 1, nil)
+		found.set(nil, "node")
+		advance(discoveryInterval)
+		if !d.connected(1) {
+			t.Fatal("not connected to a peer that was found later")
+		}
+		advance(time.Hour)
+		if len(d.dials) != 1 {
+			t.Errorf("%d dials, want 1", len(d.dials))
+		}
+		// While it is found, the loss of the connection is no reason to give it up.
+		tr.disconnect(d.tr)
+		advance(minRedialDelay)
+		if !d.connected(1) {
+			t.Error("not connected again after the loss")
+		}
+	})
+}
+
+func TestFoundPeerLeaves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		nw := newNetwork()
+		_, stop := serveNode(t, nw, 1, nil)
+		found := &changingPeers{addrs: []string{"node"}}
+		d := newDiscoverer(t, nw, staticPeers{"listed"}, found)
+
+		// A connected peer is kept even if an answer gets lost.
+		found.set(nil)
+		advance(time.Minute)
+		if !d.connected(1) {
+			t.Fatal("gave up a connected peer")
+		}
+
+		if err := stop(); err != nil {
+			t.Errorf("Run() = %v", err)
+		}
+		advance(discoveryInterval)
+		dials, listed := d.dialsTo("node"), d.dialsTo("listed")
+		if dials < 2 {
+			t.Error("did not try to get the peer back")
+		}
+		advance(time.Hour)
+		if d.dialsTo("node") != dials {
+			t.Errorf("dialled a peer that has left %d more times", d.dialsTo("node")-dials)
+		}
+		if d.dialsTo("listed") < listed+100 {
+			t.Errorf("dialled the peer of the static list %d times in an hour, want at least 100", d.dialsTo("listed")-listed)
+		}
+
+		// It comes back.
+		serveNode(t, nw, 1, nil)
+		found.set(nil, "node")
+		advance(discoveryInterval)
+		if !d.connected(1) {
+			t.Error("not connected to a peer that came back")
+		}
+	})
+}
+
+func TestPeerWithTwoAddresses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		nw := newNetwork()
+		tr, stop := serveNode(t, nw, 1, nil)
+		if err := tr.Listen(t.Context(), "alias"); err != nil {
+			t.Fatal(err)
+		}
+		d := newDiscoverer(t, nw, staticPeers{"node"}, &changingPeers{addrs: []string{"alias", "node"}})
+		advance(time.Hour)
+		if len(d.dials) != 2 {
+			t.Errorf("%d dials in an hour, want one for each address", len(d.dials))
+		}
+		d.mu.Lock()
+		if len(d.keeping) != 1 {
+			t.Errorf("%d addresses are kept for one peer, want 1", len(d.keeping))
+		}
+		d.mu.Unlock()
+
+		// It comes back at one of the two, whichever the node had kept.
+		for _, addr := range []string{"node", "alias"} {
+			if err := stop(); err != nil {
+				t.Errorf("Run() = %v", err)
+			}
+			tr = nw.listen(t, 1, addr)
+			stop = start(t, New(Config{ID: id(1), Transport: tr}))
+			advance(discoveryInterval + maxRedialDelay)
+			if !d.connected(1) {
+				t.Errorf("not connected to the peer at %q", addr)
+			}
+		}
+	})
+}
+
+func TestDiscoveryFailsForAWhile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		nw := newNetwork()
+		serveNode(t, nw, 1, nil)
+		found := &changingPeers{err: errors.New("no network")}
+		d := newDiscoverer(t, nw, staticPeers{"node"}, found)
+		if !d.connected(1) {
+			t.Error("the static list does not work without the other discovery")
+		}
+		advance(time.Minute)
+		d.wantLogs(t, "discovery failed", 1)
+
+		late := nw.host(2, 16)
+		if err := late.Listen(t.Context(), "late"); err != nil {
+			t.Fatal(err)
+		}
+		found.set(nil, "late")
+		advance(discoveryInterval)
+		if !d.connected(2) {
+			t.Error("not connected to a peer found after the failure")
+		}
+		found.set(errors.New("no network"))
+		if err := late.Close(); err != nil {
+			t.Fatal(err)
+		}
+		advance(2 * discoveryInterval)
+		dials := d.dialsTo("late")
+		advance(time.Minute)
+		if d.dialsTo("late") == dials {
+			t.Error("a failed discovery counts as the peer having left")
+		}
+		d.wantLogs(t, "discovery failed", 2)
+	})
+}
+
 func TestAt(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		nw := newNetwork()
@@ -298,8 +468,12 @@ func TestAt(t *testing.T) {
 		local.execute = func(context.Context, executor.Request) (executor.Response, error) {
 			return executor.Response{}, executor.ErrStageDown
 		}
-		if err := run(); !errors.Is(err, executor.ErrStageDown) || errors.Is(err, transport.ErrNotConnected) {
+		err := run()
+		if !errors.Is(err, executor.ErrStageDown) || errors.Is(err, transport.ErrNotConnected) {
 			t.Errorf("Execute() on a stage that is down = %v, want only ErrStageDown", err)
+		}
+		if !strings.HasPrefix(err.Error(), "node: node: peer") { // the first is the address
+			t.Errorf("Execute() on a stage that is down = %v, want it to begin with the address", err)
 		}
 
 		// The connection ends during a call.

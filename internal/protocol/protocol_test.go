@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"strings"
 	"testing"
 )
 
@@ -16,12 +17,23 @@ func TestMsgTypeString(t *testing.T) {
 		{MsgHelloAck, "HelloAck"},
 		{MsgPing, "Ping"},
 		{MsgPong, "Pong"},
+		{MsgData, "Data"},
+		{MsgExecute, "Execute"},
+		{MsgResult, "Result"},
+		{MsgError, "Error"},
+		{MsgRelease, "Release"},
+		{MsgReady, "Ready"},
 		{MsgInvalid, "MsgType(0)"},
 		{MsgType(200), "MsgType(200)"},
 	}
 	for _, tt := range tests {
 		if got := tt.typ.String(); got != tt.want {
 			t.Errorf("MsgType(%d).String() = %q, want %q", uint8(tt.typ), got, tt.want)
+		}
+	}
+	for typ := MsgInvalid + 1; typ < msgTypeEnd; typ++ {
+		if got := typ.String(); strings.HasPrefix(got, "MsgType(") {
+			t.Errorf("MsgType(%d).String() = %q, want a name", uint8(typ), got)
 		}
 	}
 }

@@ -1,5 +1,6 @@
 """Both models on small random weights. Nothing is downloaded."""
 
+import copy
 import re
 from pathlib import Path
 
@@ -13,13 +14,14 @@ from tokenizers.pre_tokenizers import Whitespace
 from wire import request
 
 from shardwave_worker import gpt2, llama
-from shardwave_worker.load import load, load_files
+from shardwave_worker.load import DTYPES, MODELS, load, load_files, pick_device
 from shardwave_worker.protocol import ErrorCode, RequestError
 from shardwave_worker.stages import MAX_SESSIONS, LayerStage, Matmul
 
 CPU = torch.device("cpu")
 LAYERS = 4
 SPLIT = 2
+INF, NAN = float("inf"), float("nan")
 PROMPT = np.array([[3, 1, 4, 1, 5, 9, 2, 6]])
 
 CONFIGS = {
@@ -184,6 +186,48 @@ def test_bad_activations_are_refused(full):
             stage(request("", value))
 
 
+@pytest.mark.parametrize("first", [0, SPLIT])
+def test_next_is_the_token_with_the_largest_logit(full, first):
+    before = [part(full, 0, SPLIT)] if first else []
+    last = part(full, first, LAYERS)
+    pos = 0
+    for n, pick in [(5, True), (1, False), (2, True)]:  # both ways share one cache
+        req = request("", run(before, PROMPT[:, pos : pos + n], pos=pos), pos=pos)
+        got, nanos = last.next(req) if pick else last(req)
+        pos += n
+        logits = run([*before, last], PROMPT[:, :pos])
+        if pick:
+            assert (got.dtype, got.tolist()) == (np.int64, [logits.argmax()])
+            assert nanos > 0
+
+
+@pytest.mark.parametrize(
+    ("logits", "want"),
+    [
+        ([1, 3, 3, 2], 1),
+        ([-INF, -7, -7], 1),
+        ([1, NAN, 3], "nan"),
+        ([NAN, 1, INF], "nan"),
+        ([1, INF], "inf"),
+        ([-INF, -INF], "-inf"),
+    ],
+)
+def test_next_follows_the_rules_of_the_go_sampler(full, logits, want):
+    stage = part(full, SPLIT, LAYERS)
+    stage.model.register_forward_hook(lambda _m, _x, out: (torch.tensor([logits]), out[1]))
+    req = request("", np.zeros((1, 1, 24), np.float32))
+    if isinstance(want, int):
+        assert stage.next(req)[0].tolist() == [want]
+        return
+    with pytest.raises(RequestError, match=f"the largest logit is {want}$"):
+        stage.next(req)
+
+
+def test_next_needs_the_last_layer(full):
+    with pytest.raises(RequestError, match="ends at layer 2 of 4"):
+        part(full, 0, SPLIT).next(request("", PROMPT))
+
+
 def test_position_needs_a_cache(full):
     req = request("", PROMPT)
     with pytest.raises(RequestError):
@@ -205,10 +249,77 @@ def test_loaded_stages_equal_the_saved_model(full, repo):
     arch = type(full)
     first, _ = load_files("m", arch, repo, 0, SPLIT, CPU)
     second, _ = load_files("m", arch, repo, SPLIT, LAYERS, CPU)
-    assert set(first) == {f"m/0:2{s}" for s in ("", "/device", "/encode", "/decode", "/eos")}
-    assert set(second) == {"m/2:4", "m/2:4/device"}
+    text = {"m/0:2/encode", "m/0:2/decode", "m/0:2/eos"}
+    assert set(first) == {"m/0:2", "m/0:2/next", "m/0:2/device"} | text
+    assert set(second) == {"m/2:4", "m/2:4/next", "m/2:4/device"}
     got = run([first["m/0:2"], second["m/2:4"]], PROMPT)
     np.testing.assert_array_equal(got, run([part(full, 0, LAYERS)], PROMPT))
+
+
+def test_loaded_next_shares_the_cache(full, repo):
+    stages, release = load_files("m", type(full), repo, 0, LAYERS, CPU)
+    whole, pick = stages["m/0:4"], stages["m/0:4/next"]
+    whole(request("", PROMPT[:, :5], pos=0))
+    token, _ = pick(request("", PROMPT[:, 5:], pos=5))
+    assert token.tolist() == [run([whole], PROMPT).argmax()]
+    release(b"s" * 16)
+    with pytest.raises(RequestError) as e:
+        pick(request("", PROMPT[:, :1], pos=8))
+    assert e.value.code == ErrorCode.CACHE_MISS
+
+
+def test_bf16_weights_are_loaded_as_f32(full, repo, tmp_path):
+    # Replaces the F32 weights that repo wrote. Converted in place, hence the copy.
+    save_model(copy.deepcopy(full).to(torch.bfloat16), CONFIGS[type(full)], tmp_path)
+    stages, _ = load_files("m", type(full), repo, 0, LAYERS, CPU)
+    stage = stages["m/0:4"]
+    assert {t.dtype for t in stage.model.state_dict().values()} == {torch.float32}
+    assert run([stage], PROMPT).dtype == np.float32
+
+
+def test_bf16_stages_split_like_f32(full, repo, monkeypatch):
+    monkeypatch.setattr(
+        "shardwave_worker.load.hf_hub_download", lambda _repo, file, revision: repo(file)
+    )
+    name = next(name for name, (arch, *_) in MODELS.items() if arch is type(full))
+
+    def loaded(first, last):
+        stages, _ = load(name, first, last, CPU, DTYPES["bf16"])
+        return stages[f"{name}/{first}:{last}"]
+
+    whole, halves = loaded(0, LAYERS), [loaded(0, SPLIT), loaded(SPLIT, LAYERS)]
+    pos = 0
+    for n in (5, 1, 2):
+        tokens = PROMPT[:, pos : pos + n]
+        activations = run(halves[:1], tokens, pos=pos)
+        got, want = run(halves[1:], activations, pos=pos), run([whole], tokens, pos=pos)
+        assert activations.dtype == got.dtype == want.dtype == np.float32
+        np.testing.assert_array_equal(got, want)
+        pos += n
+    # Rounding moves these logits by up to 0.1, swapping two tokens by more than 0.4.
+    np.testing.assert_allclose(want, run([part(full, 0, LAYERS)], PROMPT), rtol=0, atol=0.2)
+    for stage in (whole, *halves):
+        assert {t.dtype for t in stage.model.state_dict().values()} == {torch.bfloat16}
+        assert {t.dtype for kv in stage.sessions[b"s" * 16] for t in kv} == {torch.bfloat16}
+
+
+def test_rotation_is_rounded_once():
+    torch.manual_seed(0)
+    x = torch.randn(1, 6, 8, 4, dtype=torch.bfloat16)
+    cfg = llama.Config.from_json(CONFIGS[llama.Model])
+    rope = llama.rope_angles(cfg, 1000, 8, CPU)
+    # bf16 has no odd numbers above 256, so positions in that type would collide.
+    np.testing.assert_allclose(rope[0][:, 0], np.cos(np.arange(1000, 1008)), atol=1e-4)
+    got = llama.rotate(x, rope)
+    assert got.dtype == torch.bfloat16
+    assert torch.equal(got, llama.rotate(x.float(), rope).bfloat16())
+
+
+def test_rope_scaling_is_refused():
+    config = CONFIGS[llama.Model]
+    llama.Config.from_json(config | {"rope_scaling": None})
+    with pytest.raises(ValueError, match=r"^rope_scaling is not supported: .*llama3"):
+        llama.Config.from_json(config | {"rope_scaling": {"rope_type": "llama3", "factor": 8.0}})
 
 
 def test_stage_holds_only_its_layers(full, repo):
@@ -259,3 +370,32 @@ def test_load_refuses_unknown_work():
     for name, first, last in [("matmul", 0, 2), ("gpt5", 0, 1)]:
         with pytest.raises(ValueError, match=r"exactly one|unknown model"):
             load(name, first, last, CPU)
+
+
+def set_present(monkeypatch, cuda, mps):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: cuda)
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: mps)
+
+
+@pytest.mark.parametrize(
+    ("cuda", "mps", "want"),
+    [(True, True, "cuda"), (True, False, "cuda"), (False, True, "mps"), (False, False, "cpu")],
+)
+def test_auto_picks_the_fastest_device_present(monkeypatch, cuda, mps, want):
+    set_present(monkeypatch, cuda, mps)
+    assert pick_device("auto") == torch.device(want)
+
+
+@pytest.mark.parametrize("name", ["cuda", "mps"])
+def test_named_device_must_be_present(monkeypatch, name):
+    set_present(monkeypatch, cuda=name == "cuda", mps=name == "mps")
+    assert pick_device(name) == torch.device(name)
+    # Only the named device is missing, so asking about the other one would not raise.
+    set_present(monkeypatch, cuda=name != "cuda", mps=name != "mps")
+    with pytest.raises(ValueError, match=f"^device {name} is not available on this machine$"):
+        pick_device(name)
+
+
+def test_cpu_is_always_present(monkeypatch):
+    set_present(monkeypatch, cuda=False, mps=False)
+    assert pick_device("cpu") == CPU

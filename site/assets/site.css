@@ -46,6 +46,8 @@ code, pre { font-family: var(--mono); }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .skip { position: absolute; left: 16px; top: -80px; z-index: 5; background: var(--ink); color: #fff; padding: 12px 18px; }
 .skip:focus { top: 12px; }
+/* White text on ink, but the ring falls on the ground. */
+.skip:focus-visible, .btn:focus-visible { outline-color: var(--ink); }
 
 /* Header */
 .top { display: flex; align-items: center; gap: 28px; padding: 22px var(--edge); font-weight: 600; font-size: 16px; }
@@ -184,6 +186,7 @@ td b { font-weight: 800; font-size: 22px; white-space: nowrap; }
 .copy { position: absolute; top: 14px; right: 14px; background: var(--ground); color: var(--ink); border: 0; padding: 7px 14px; font-weight: 700; font-size: 15px; cursor: pointer; }
 .copy:hover { background: #fff; }
 .code :focus-visible { outline-color: var(--ground); outline-offset: 2px; }
+.code pre:focus-visible { outline-offset: -6px; }
 .terminals { display: grid; grid-template-columns: 2fr 3fr; gap: 24px; margin-top: 24px; }
 .terminals .code { margin: 0; min-width: 0; }
 

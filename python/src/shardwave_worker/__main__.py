@@ -48,6 +48,7 @@ def main() -> int:
     parser.add_argument("--model", required=True)
     parser.add_argument("--layers", type=layer_range, required=True, metavar="A:B")
     parser.add_argument("--device", choices=["auto", "cpu", "mps", "cuda"], default="auto")
+    parser.add_argument("--dtype", choices=["f32", "bf16"], default="f32")
     args = parser.parse_args()
     token = take_token()
     logging.basicConfig(level=logging.INFO, format="worker: %(levelname)s %(message)s")
@@ -55,14 +56,14 @@ def main() -> int:
 
     # Imported here because PyTorch takes a second to load, and SIGINT and bad
     # arguments should not have to wait for it.
-    from .load import load, pick_device
+    from .load import DTYPES, load, pick_device
     from .server import serve
 
     first, last = args.layers
     try:
         device = pick_device(args.device)
-        stages, release = load(args.model, first, last, device)
-        log.info("serving %s/%d:%d on %s", args.model, first, last, device)
+        stages, release = load(args.model, first, last, device, DTYPES[args.dtype])
+        log.info("serving %s/%d:%d on %s in %s", args.model, first, last, device, args.dtype)
         with socket.create_connection(args.connect) as conn:
             conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             try:

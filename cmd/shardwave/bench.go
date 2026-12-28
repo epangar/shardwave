@@ -25,6 +25,7 @@ type report struct {
 	PromptTokens int            `json:"prompt_tokens"`
 	MaxTokens    int            `json:"max_tokens"`
 	Repetitions  int            `json:"repetitions"`
+	DType        string         `json:"dtype"` // of the local stages; a node has its own
 	Measurements []*measurement `json:"measurements"`
 }
 
@@ -50,7 +51,7 @@ type summary struct {
 	TokensPerSecond float64        `json:"tokens_per_second"` // median, prefill included
 	PrefillMs       quantiles      `json:"prefill_ms"`
 	TokenMs         quantiles      `json:"token_ms"`
-	TextMs          quantiles      `json:"text_ms"`          // sampling and detokenizing
+	TextMs          quantiles      `json:"text_ms"`          // detokenizing
 	TextOverheadMs  quantiles      `json:"text_overhead_ms"` // part of TextMs: reaching the first stage to detokenize
 	OverheadShare   float64        `json:"overhead_share"`   // of the time per token, all stages and the text
 	Stages          []stageSummary `json:"stages"`
@@ -105,11 +106,20 @@ func runBench(ctx context.Context, args []string, stdout, stderr io.Writer, log 
 	}
 	plans, specs := [][]placement{plan}, []string{*model.stages}
 	if *baseline != "" {
+		if len(splitList(*baseline)) == 0 {
+			return usageError(fs, errors.New("--baseline has no stages"))
+		}
 		ref, err := parsePlacements(*baseline)
 		if err != nil {
-			return usageError(fs, err)
+			return usageError(fs, fmt.Errorf("--baseline: %w", err))
 		}
 		plans, specs = append(plans, ref), append(specs, *baseline)
+	}
+
+	for _, p := range slices.Concat(plans...) {
+		if len(p.addrs()) > 1 {
+			return usageError(fs, fmt.Errorf("stage %q has several addresses, but bench never moves a stage and takes one", p.stage))
+		}
 	}
 
 	c, err := openCluster(ctx, *model.key, log)
@@ -117,7 +127,7 @@ func runBench(ctx context.Context, args []string, stdout, stderr io.Writer, log 
 		return err
 	}
 	defer func() { err = errors.Join(err, c.close()) }()
-	ps, err := c.pipelines(ctx, python.Config{Device: *model.device, Stderr: stderr}, plans...)
+	ps, err := c.pipelines(ctx, python.Config{Device: *model.device, DType: *model.dtype, Stderr: stderr}, plans...)
 	if err != nil {
 		return err
 	}
@@ -144,6 +154,7 @@ func runBench(ctx context.Context, args []string, stdout, stderr io.Writer, log 
 		PromptTokens: runs[0].warmUp.PromptTokens,
 		MaxTokens:    *model.maxTokens,
 		Repetitions:  *repeat,
+		DType:        *model.dtype,
 		Measurements: runs,
 	})
 }
@@ -289,6 +300,9 @@ func compare(got, want pipeline.Result) (comparison, error) {
 	c := comparison{SameTokens: slices.Equal(got.Tokens, want.Tokens)}
 	for i := range min(len(got.Steps), len(want.Steps)) {
 		a, b := got.Steps[i].Logits, want.Steps[i].Logits
+		if len(a) == 0 { // or a run without them would count as identical
+			return comparison{}, errors.New("no logits to compare")
+		}
 		if len(a) != len(b) {
 			return comparison{}, fmt.Errorf("baseline has %d logits, want %d", len(b), len(a))
 		}

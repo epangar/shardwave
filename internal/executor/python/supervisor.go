@@ -32,6 +32,7 @@ func Supervise(ctx context.Context, cfg Config, log *slog.Logger) (*Supervisor, 
 	if err != nil {
 		return nil, err
 	}
+	cfg.StartTimeout = cfg.RestartTimeout // every later start is a restart
 	ctx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	s := &Supervisor{cfg: cfg, log: log, cancel: cancel}
 	s.worker.Store(w)

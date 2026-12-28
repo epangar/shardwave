@@ -18,6 +18,20 @@ const (
 
 const maxDims = 8
 
+// String returns the type name, or "DType(N)" for unknown values.
+func (d DType) String() string {
+	switch d {
+	case U8:
+		return "U8"
+	case I64:
+		return "I64"
+	case F32:
+		return "F32"
+	default:
+		return fmt.Sprintf("DType(%d)", uint8(d))
+	}
+}
+
 // Size returns the bytes per element, or 0 for an unknown type.
 func (d DType) Size() int {
 	switch d {
@@ -89,7 +103,7 @@ func (t Tensor) Float32s() ([]float32, error) {
 
 func (t Tensor) check(want DType) error {
 	if t.DType != want {
-		return fmt.Errorf("%w: tensor dtype is %d, want %d", ErrMalformed, t.DType, want)
+		return fmt.Errorf("%w: tensor dtype is %v, want %v", ErrMalformed, t.DType, want)
 	}
 	return t.Validate()
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 
 	"github.com/rrambul/shardwave/internal/executor"
@@ -16,14 +17,18 @@ import (
 
 const (
 	local       = "local"
-	stagesUsage = "comma-separated stages in order, each model/first:end@local or @host:port"
+	stagesUsage = "comma-separated stages in order, each model/first:end@local or @host:port;\n" +
+		"generate also takes several nodes that serve the stage, @host1:port+host2:port, and moves on to the next when one fails"
 )
 
-// placement is a stage and where it runs: local or the address of a node.
+// placement is a stage and where it runs: local, or the address of a node or of
+// several, joined by "+".
 type placement struct {
 	stage executor.StageID
 	where string
 }
+
+func (p placement) addrs() []string { return strings.Split(p.where, "+") }
 
 func parsePlacements(s string) ([]placement, error) {
 	var ps []placement
@@ -32,7 +37,11 @@ func parsePlacements(s string) ([]placement, error) {
 		if !ok || stage == "" || where == "" {
 			return nil, fmt.Errorf("stage %q does not look like gpt2/0:6@local or gpt2/6:12@host:port", item)
 		}
-		ps = append(ps, placement{stage: executor.StageID(stage), where: where})
+		p := placement{stage: executor.StageID(stage), where: where}
+		if err := checkAddrs(p.addrs()); err != nil {
+			return nil, fmt.Errorf("stage %q: %w", item, err)
+		}
+		ps = append(ps, p)
 	}
 	if len(ps) == 0 {
 		return nil, errors.New("--stages is required")
@@ -42,6 +51,20 @@ func parsePlacements(s string) ([]placement, error) {
 		ids[i] = p.stage
 	}
 	return ps, pipeline.Check(ids)
+}
+
+func checkAddrs(addrs []string) error {
+	for i, addr := range addrs {
+		switch {
+		case addr == "":
+			return errors.New("an address next to a + is missing")
+		case addr == local && len(addrs) > 1:
+			return errors.New("local cannot be combined with other addresses")
+		case slices.Contains(addrs[:i], addr):
+			return fmt.Errorf("address %s is there twice", addr)
+		}
+	}
+	return nil
 }
 
 // cluster is a node that serves nobody and runs pipelines on its own workers
@@ -73,10 +96,11 @@ func openCluster(ctx context.Context, key string, log *slog.Logger) (*cluster, e
 }
 
 // pipelines connects to the nodes and starts the workers that plans need, and
-// returns one pipeline per plan. It fails if any of them cannot be had now; a
-// node that is lost later is dialled again when it is needed. Call it once.
+// returns one pipeline per plan. It fails if any of them cannot be had now, but
+// of several nodes for a stage, one is enough. A node that is not connected is
+// dialled again when it is needed. Call it once.
 func (c *cluster) pipelines(ctx context.Context, cfg python.Config, plans ...[]placement) ([]*pipeline.Pipeline, error) {
-	where := map[string]executor.Executor{}
+	dialled := map[string]error{} // what came of it, by address
 	var here []executor.StageID
 	for _, plan := range plans {
 		for _, p := range plan {
@@ -84,13 +108,19 @@ func (c *cluster) pipelines(ctx context.Context, cfg python.Config, plans ...[]p
 				here = append(here, p.stage)
 				continue
 			}
-			if where[p.where] != nil {
-				continue
+			for _, addr := range p.addrs() {
+				if _, ok := dialled[addr]; !ok {
+					_, dialled[addr] = c.node.Connect(ctx, addr)
+				}
 			}
-			if _, err := c.node.Connect(ctx, p.where); err != nil {
+			if _, err := firstUp(p.addrs(), dialled); err != nil {
 				return nil, err
 			}
-			where[p.where] = c.node.At(p.where)
+		}
+	}
+	for _, err := range dialled {
+		if err != nil {
+			c.log.Warn("node does not answer, starting without it", "err", err)
 		}
 	}
 	w, err := startWorkers(ctx, here, cfg, c.log)
@@ -98,19 +128,47 @@ func (c *cluster) pipelines(ctx context.Context, cfg python.Config, plans ...[]p
 		return nil, err
 	}
 	c.local = w
-	where[local] = w
 
 	ps := make([]*pipeline.Pipeline, len(plans))
 	for i, plan := range plans {
 		stages := make([]pipeline.Stage, len(plan))
 		for j, p := range plan {
-			stages[j] = pipeline.Stage{ID: p.stage, Executor: where[p.where]}
+			stages[j] = pipeline.Stage{ID: p.stage, Executor: c.executor(p, dialled)}
 		}
 		if ps[i], err = pipeline.New(stages); err != nil {
 			return nil, err
 		}
 	}
 	return ps, nil
+}
+
+// executor returns what runs p, once its nodes were dialled.
+func (c *cluster) executor(p placement, dialled map[string]error) executor.Executor {
+	addrs := p.addrs()
+	switch {
+	case p.where == local:
+		return c.local
+	case len(addrs) == 1:
+		return c.node.At(p.where)
+	}
+	nodes := make([]executor.Executor, len(addrs))
+	for i, addr := range addrs {
+		nodes[i] = c.node.At(addr)
+	}
+	first, _ := firstUp(addrs, dialled) // one is up, or pipelines had failed
+	return newFailover(nodes, first, c.log)
+}
+
+// firstUp returns the index of the first address that answered.
+func firstUp(addrs []string, dialled map[string]error) (int, error) {
+	var errs error
+	for i, addr := range addrs {
+		if dialled[addr] == nil {
+			return i, nil
+		}
+		errs = errors.Join(errs, dialled[addr])
+	}
+	return 0, errs
 }
 
 // close stops the workers and leaves the mesh.

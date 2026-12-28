@@ -65,6 +65,18 @@ func delayOf(r slog.Record) time.Duration {
 	return d
 }
 
+// errorOf returns the error that r carries.
+func errorOf(r slog.Record) string {
+	var msg string
+	r.Attrs(func(a slog.Attr) bool {
+		if a.Key == "err" {
+			msg = a.Value.String()
+		}
+		return true
+	})
+	return msg
+}
+
 const (
 	logDown      = "worker is down"
 	logRestarted = "worker restarted"
@@ -164,6 +176,34 @@ func TestSuperviseRestartsHungWorker(t *testing.T) {
 	executeUntilUp(t, s, log)
 }
 
+func TestSuperviseReplacesWorkerHungInRestart(t *testing.T) {
+	wit := newWitness(t)
+	cfg := fakeConfig(t, modeServe)
+	cfg.RestartTimeout = 500 * time.Millisecond
+	cfg.restartDelay = time.Millisecond
+	s, log := superviseFake(t, cfg)
+	wit.next(t)
+
+	t.Setenv(modeEnv, modeNeverReady)
+	crash(t, s)
+	log.expect(t, logDown)
+	hung := wit.next(t)
+	t.Setenv(modeEnv, modeServe)
+	hung.waitGone(t)
+	if got, want := errorOf(log.expect(t, logFailed)), "worker was not ready within 500ms"; !strings.Contains(got, want) {
+		t.Errorf("logged error = %q, want it to contain %q", got, want)
+	}
+	executeUntilUp(t, s, log)
+}
+
+func TestSuperviseFirstStartIgnoresRestartTimeout(t *testing.T) {
+	newWitness(t)
+	cfg := fakeConfig(t, modeServe)
+	cfg.RestartTimeout = time.Nanosecond
+	s, _ := superviseFake(t, cfg)
+	checkMatmul(t, s)
+}
+
 func TestSuperviseWhileDown(t *testing.T) {
 	newWitness(t)
 	cfg := fakeConfig(t, modeServe)
@@ -228,6 +268,9 @@ func TestSuperviseBacksOff(t *testing.T) {
 
 func TestRestartDefaults(t *testing.T) {
 	c := Config{}.withDefaults()
+	if c.StartTimeout != 10*time.Minute || c.RestartTimeout != time.Minute {
+		t.Errorf("start, restart timeout = %v, %v, want 10m0s, 1m0s", c.StartTimeout, c.RestartTimeout)
+	}
 	got := []time.Duration{c.restartDelay, c.maxRestartDelay, c.stableAfter}
 	if want := []time.Duration{time.Second, 30 * time.Second, time.Minute}; !slices.Equal(got, want) {
 		t.Errorf("first delay, longest delay, stable after = %v, want %v", got, want)

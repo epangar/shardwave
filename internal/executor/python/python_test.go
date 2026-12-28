@@ -396,7 +396,7 @@ func TestStartWorkerCrashes(t *testing.T) {
 	if elapsed := time.Since(began); elapsed >= cfg.StartTimeout {
 		t.Errorf("Start() took %v, want it to fail before the timeout", elapsed)
 	}
-	const said = "cannot load matmul 0:1 on auto"
+	const said = "cannot load matmul 0:1 on auto in f32"
 	for _, want := range []string{"exit status 3", said} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("Start() error = %v, want it to contain %q", err, want)
