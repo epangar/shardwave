@@ -20,6 +20,7 @@ commands:
   node      join the mesh and optionally serve stages to other nodes
   generate  generate text with a model split into stages
   bench     measure a split model and write JSON to stdout
+  split     work out which layers each machine gets from its memory
 
 Run "shardwave <command> -h" for the flags of a command.
 `
@@ -40,12 +41,23 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		"node":     runNode,
 		"generate": runGenerate,
 		"bench":    runBench,
+		"split":    runSplit,
 	}
-	if len(args) == 0 || commands[args[0]] == nil {
+	if len(args) == 0 {
 		fmt.Fprint(stderr, usage)
 		return 2
 	}
-	err := commands[args[0]](ctx, args[1:], stdout, stderr, log)
+	switch args[0] {
+	case "-h", "--h", "-help", "--help": // what package flag takes for help
+		fmt.Fprint(stderr, usage)
+		return 0
+	}
+	command, ok := commands[args[0]]
+	if !ok {
+		fmt.Fprintf(stderr, "unknown command %q\n%s", args[0], usage)
+		return 2
+	}
+	err := command(ctx, args[1:], stdout, stderr, log)
 	switch {
 	case err == nil, errors.Is(err, flag.ErrHelp):
 		return 0

@@ -15,8 +15,8 @@ import (
 
 // modelFlags are the flags that generate and bench share.
 type modelFlags struct {
-	stages, prompt, device, key *string
-	maxTokens                   *int
+	stages, prompt, device, dtype, key *string
+	maxTokens                          *int
 }
 
 func addModelFlags(fs *flag.FlagSet) modelFlags {
@@ -25,6 +25,7 @@ func addModelFlags(fs *flag.FlagSet) modelFlags {
 		prompt:    fs.String("prompt", "", "text to continue"),
 		maxTokens: fs.Int("max-tokens", 32, "most tokens to generate"),
 		device:    fs.String("device", "auto", deviceUsage),
+		dtype:     fs.String("dtype", "f32", dtypeUsage),
 		key:       fs.String("key", "", keyUsage),
 	}
 }
@@ -37,6 +38,12 @@ func (m modelFlags) parse() ([]placement, error) {
 	}
 	if *m.maxTokens < 1 {
 		return nil, errors.New("--max-tokens must be at least 1")
+	}
+	if err := checkDevice(*m.device); err != nil {
+		return nil, err
+	}
+	if err := checkDType(*m.dtype); err != nil {
+		return nil, err
 	}
 	return parsePlacements(*m.stages)
 }
@@ -60,6 +67,9 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer, l
 	if err := checkStageTimeout(*stageTimeout); err != nil {
 		return usageError(fs, err)
 	}
+	if *retryFor < 0 {
+		return usageError(fs, fmt.Errorf("--retry-for is %v, want 0 or more", *retryFor))
+	}
 	opts := pipeline.Options{
 		MaxTokens:   *model.maxTokens,
 		UseCache:    !*noCache,
@@ -80,7 +90,7 @@ func runGenerate(ctx context.Context, args []string, stdout, stderr io.Writer, l
 		return err
 	}
 	defer func() { err = errors.Join(err, c.close()) }()
-	ps, err := c.pipelines(ctx, python.Config{Device: *model.device, Stderr: stderr, RequestTimeout: *stageTimeout}, plan)
+	ps, err := c.pipelines(ctx, python.Config{Device: *model.device, DType: *model.dtype, Stderr: stderr, RequestTimeout: *stageTimeout}, plan)
 	if err != nil {
 		return err
 	}
@@ -113,7 +123,7 @@ func writeSummary(w io.Writer, res pipeline.Result) {
 	}
 	fmt.Fprintf(w, "after the prefill, p50 per token: %.1f ms\n", s.TokenMs.P50)
 	for _, st := range s.Stages {
-		fmt.Fprintf(w, "%-16s compute %.1f ms, overhead %.1f ms, last step %d bytes in, %d out\n",
+		fmt.Fprintf(w, "%-18s compute %.1f ms, overhead %.1f ms, last step %d bytes in, %d out\n",
 			st.Stage, st.ComputeMs.P50, st.OverheadMs.P50, st.BytesIn.Last, st.BytesOut.Last)
 	}
 }
