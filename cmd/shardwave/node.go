@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/rrambul/shardwave/internal/discovery/static"
 	"github.com/rrambul/shardwave/internal/executor"
+	"github.com/rrambul/shardwave/internal/executor/python"
 	"github.com/rrambul/shardwave/internal/node"
 	"github.com/rrambul/shardwave/internal/peer"
 	"github.com/rrambul/shardwave/internal/transport/tcp"
@@ -20,6 +22,8 @@ import (
 const (
 	keyUsage    = "file holding this node's private key, created if missing (default: a new key each run)"
 	deviceUsage = "where local stages run: auto, cpu, mps or cuda"
+
+	defaultStageTimeout = time.Minute
 )
 
 func runNode(ctx context.Context, args []string, _, stderr io.Writer, log *slog.Logger) (err error) {
@@ -29,8 +33,12 @@ func runNode(ctx context.Context, args []string, _, stderr io.Writer, log *slog.
 	key := fs.String("key", "", keyUsage)
 	serve := fs.String("serve", "", "comma-separated stages to serve, such as gpt2/0:6")
 	device := fs.String("device", "auto", deviceUsage)
+	stageTimeout := fs.Duration("stage-timeout", defaultStageTimeout, "how long a worker may take for a request before it is restarted")
 	if err := parseFlags(fs, args); err != nil {
 		return err
+	}
+	if err := checkStageTimeout(*stageTimeout); err != nil {
+		return usageError(fs, err)
 	}
 	id, err := loadIdentity(*key)
 	if err != nil {
@@ -49,12 +57,11 @@ func runNode(ctx context.Context, args []string, _, stderr io.Writer, log *slog.
 		}
 		log.Info("loading stages", "stages", *serve)
 		var w *workers // not :=, which would hide the err that the defer sets
-		w, err = startWorkers(ctx, stages, *device, stderr)
+		w, err = startWorkers(ctx, stages, python.Config{Device: *device, Stderr: stderr, RequestTimeout: *stageTimeout}, log)
 		if err != nil {
 			return err
 		}
 		defer func() { err = errors.Join(err, w.Close()) }()
-		defer w.watch(ctx, log)()
 		cfg.Local = w
 	}
 	tr := tcp.New(id, tcp.Options{})
@@ -64,6 +71,13 @@ func runNode(ctx context.Context, args []string, _, stderr io.Writer, log *slog.
 	log.Info("listening", "node", id.ID().Short(), "addr", tr.Addr().String())
 	cfg.Transport = tr
 	return node.New(cfg).Run(ctx)
+}
+
+func checkStageTimeout(d time.Duration) error {
+	if d <= 0 {
+		return fmt.Errorf("--stage-timeout is %v, want more than 0", d)
+	}
+	return nil
 }
 
 func splitList(s string) []string {

@@ -4,6 +4,7 @@ package python
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -18,12 +19,16 @@ import (
 )
 
 const (
-	defaultStartTimeout = 10 * time.Minute // the first start may download weights
-	defaultCloseGrace   = 5 * time.Second
+	defaultStartTimeout    = 10 * time.Minute // the first start may download weights
+	defaultRequestTimeout  = time.Minute
+	defaultCloseGrace      = 5 * time.Second
+	defaultRestartDelay    = time.Second
+	defaultMaxRestartDelay = 30 * time.Second
+	defaultStableAfter     = time.Minute
 )
 
 // ErrWorkerExited is returned by every call once the worker is gone, whether
-// it crashed, broke the protocol, or was closed.
+// it crashed, hung, broke the protocol, or was closed.
 var ErrWorkerExited = errors.New("python: worker exited")
 
 // Config describes the worker to start.
@@ -35,7 +40,14 @@ type Config struct {
 	Stderr       io.Writer     // the worker's logs; nil discards them
 	StartTimeout time.Duration // default: 10 minutes
 
-	closeGrace time.Duration
+	// RequestTimeout is how long the worker may owe answers without giving one
+	// before it counts as hung and is killed. Default: 60 seconds.
+	RequestTimeout time.Duration
+
+	closeGrace      time.Duration
+	restartDelay    time.Duration // the first one; it doubles up to maxRestartDelay
+	maxRestartDelay time.Duration
+	stableAfter     time.Duration // a worker that ran this long resets the delay
 }
 
 func (c Config) withDefaults() Config {
@@ -48,12 +60,12 @@ func (c Config) withDefaults() Config {
 	if c.Stderr == nil {
 		c.Stderr = io.Discard
 	}
-	if c.StartTimeout == 0 {
-		c.StartTimeout = defaultStartTimeout
-	}
-	if c.closeGrace == 0 {
-		c.closeGrace = defaultCloseGrace
-	}
+	c.StartTimeout = cmp.Or(c.StartTimeout, defaultStartTimeout)
+	c.RequestTimeout = cmp.Or(c.RequestTimeout, defaultRequestTimeout)
+	c.closeGrace = cmp.Or(c.closeGrace, defaultCloseGrace)
+	c.restartDelay = cmp.Or(c.restartDelay, defaultRestartDelay)
+	c.maxRestartDelay = cmp.Or(c.maxRestartDelay, defaultMaxRestartDelay)
+	c.stableAfter = cmp.Or(c.stableAfter, defaultStableAfter)
 	return c
 }
 
@@ -83,7 +95,7 @@ func Start(ctx context.Context, cfg Config) (*Worker, error) {
 		proc.stop(0)
 		return nil, err
 	}
-	return newWorker(conn, proc, cfg.closeGrace), nil
+	return newWorker(conn, proc, cfg), nil
 }
 
 // awaitReady returns the first connection that presents token. It calls

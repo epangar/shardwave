@@ -18,7 +18,7 @@ reasoning, which is usually better than the rule.
 - `go vet` and the linters in `.golangci.yml` run on every change. A `nolint`
   names the linter and gives a reason on the same line.
 - `go test -race -count=1 ./...` is the only way tests run.
-- Every package under `internal/` keeps statement coverage at or above 90%
+- Every package, `cmd/` included, keeps statement coverage at or above 90%
   (`scripts/cover.sh`, run by `make test`).
 - Every exported identifier has a doc comment (revive `exported`). [DOC]
 

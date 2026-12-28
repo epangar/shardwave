@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rrambul/shardwave/internal/executor"
+	"github.com/rrambul/shardwave/internal/executor/python"
 	"github.com/rrambul/shardwave/internal/pipeline"
 )
 
@@ -44,7 +45,7 @@ type measurement struct {
 
 // summary describes the steps of one or more generations. The first step of
 // each is the prefill; everything but PrefillMs and TokensPerSecond is about
-// the steps after it.
+// the steps after it. Steps that a recovery touched are left out.
 type summary struct {
 	TokensPerSecond float64        `json:"tokens_per_second"` // median, prefill included
 	PrefillMs       quantiles      `json:"prefill_ms"`
@@ -116,7 +117,7 @@ func runBench(ctx context.Context, args []string, stdout, stderr io.Writer, log 
 		return err
 	}
 	defer func() { err = errors.Join(err, c.close()) }()
-	ps, err := c.pipelines(ctx, *model.device, stderr, plans...)
+	ps, err := c.pipelines(ctx, python.Config{Device: *model.device, Stderr: stderr}, plans...)
 	if err != nil {
 		return err
 	}
@@ -200,7 +201,12 @@ func summarize(results []pipeline.Result) summary {
 
 	for _, res := range results {
 		var total time.Duration
+		counted := 0
 		for i, step := range res.Steps {
+			if step.Recovered {
+				continue
+			}
+			counted++
 			total += step.Wall
 			if i == 0 {
 				prefill = append(prefill, ms(step.Wall))
@@ -219,7 +225,9 @@ func summarize(results []pipeline.Result) summary {
 			overhead += step.Decode.Overhead()
 			textOverhead = append(textOverhead, ms(step.Decode.Overhead()))
 		}
-		rates = append(rates, float64(len(res.Steps))/total.Seconds())
+		if counted > 0 {
+			rates = append(rates, float64(counted)/total.Seconds())
+		}
 	}
 
 	steps := results[0].Steps // sizes are the same in every repetition
@@ -247,15 +255,23 @@ func summarize(results []pipeline.Result) summary {
 }
 
 func countBytes(steps []pipeline.Step, size func(pipeline.Step) int) byteCounts {
-	c := byteCounts{Prefill: size(steps[0]), Last: size(steps[len(steps)-1])}
-	if len(steps) == 1 {
-		return c
+	var c byteCounts
+	total, counted := 0, 0
+	for i, s := range steps {
+		if s.Recovered {
+			continue
+		}
+		c.Last = size(s)
+		if i == 0 {
+			c.Prefill = c.Last
+			continue
+		}
+		total += c.Last
+		counted++
 	}
-	total := 0
-	for _, s := range steps[1:] {
-		total += size(s)
+	if counted > 0 {
+		c.Mean = float64(total) / float64(counted)
 	}
-	c.Mean = float64(total) / float64(len(steps)-1)
 	return c
 }
 

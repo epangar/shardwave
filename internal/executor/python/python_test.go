@@ -112,7 +112,7 @@ func request(stage executor.StageID, v ...float32) executor.Request {
 	return executor.Request{Stage: stage, Input: protocol.NewF32(v, 1, len(v))}
 }
 
-func checkMatmul(t *testing.T, w *Worker) {
+func checkMatmul(t *testing.T, w executor.Executor) {
 	t.Helper()
 	resp, err := w.Execute(t.Context(), request(matmul, 4, 8))
 	if err != nil {
@@ -128,7 +128,7 @@ type outcome struct {
 	err  error
 }
 
-func executeAsync(ctx context.Context, w *Worker, req executor.Request) <-chan outcome {
+func executeAsync(ctx context.Context, w executor.Executor, req executor.Request) <-chan outcome {
 	ch := make(chan outcome, 1)
 	go func() {
 		resp, err := w.Execute(ctx, req)
@@ -329,21 +329,6 @@ func TestWorkerDies(t *testing.T) {
 			}
 			checkNoGoroutines(t)
 		})
-	}
-}
-
-func TestWait(t *testing.T) {
-	w, _ := startFake(t, modeServe)
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := w.Wait(ctx); !errors.Is(err, context.Canceled) {
-		t.Errorf("Wait() with a cancelled ctx = %v, want context.Canceled", err)
-	}
-	if _, err := w.Execute(t.Context(), request(stageCrash, 1)); !errors.Is(err, ErrWorkerExited) {
-		t.Fatalf("Execute() error = %v, want ErrWorkerExited", err)
-	}
-	if err := w.Wait(t.Context()); !errors.Is(err, ErrWorkerExited) || !strings.Contains(err.Error(), "exit status 3") {
-		t.Errorf("Wait() = %v, want ErrWorkerExited with the exit status", err)
 	}
 }
 

@@ -4,11 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"strings"
 
 	"github.com/rrambul/shardwave/internal/executor"
+	"github.com/rrambul/shardwave/internal/executor/python"
 	"github.com/rrambul/shardwave/internal/node"
 	"github.com/rrambul/shardwave/internal/pipeline"
 	"github.com/rrambul/shardwave/internal/transport/tcp"
@@ -48,6 +48,7 @@ func parsePlacements(s string) ([]placement, error) {
 // and on other nodes.
 type cluster struct {
 	node  *node.Node
+	log   *slog.Logger
 	stop  context.CancelFunc
 	done  chan error
 	local *workers
@@ -63,6 +64,7 @@ func openCluster(ctx context.Context, key string, log *slog.Logger) (*cluster, e
 	ctx, stop := context.WithCancel(context.WithoutCancel(ctx))
 	c := &cluster{
 		node: node.New(node.Config{ID: id.ID(), Transport: tcp.New(id, tcp.Options{}), Logger: log}),
+		log:  log,
 		stop: stop,
 		done: make(chan error, 1),
 	}
@@ -71,8 +73,9 @@ func openCluster(ctx context.Context, key string, log *slog.Logger) (*cluster, e
 }
 
 // pipelines connects to the nodes and starts the workers that plans need, and
-// returns one pipeline per plan. Call it once.
-func (c *cluster) pipelines(ctx context.Context, device string, stderr io.Writer, plans ...[]placement) ([]*pipeline.Pipeline, error) {
+// returns one pipeline per plan. It fails if any of them cannot be had now; a
+// node that is lost later is dialled again when it is needed. Call it once.
+func (c *cluster) pipelines(ctx context.Context, cfg python.Config, plans ...[]placement) ([]*pipeline.Pipeline, error) {
 	where := map[string]executor.Executor{}
 	var here []executor.StageID
 	for _, plan := range plans {
@@ -84,14 +87,13 @@ func (c *cluster) pipelines(ctx context.Context, device string, stderr io.Writer
 			if where[p.where] != nil {
 				continue
 			}
-			id, err := c.node.Connect(ctx, p.where)
-			if err != nil {
+			if _, err := c.node.Connect(ctx, p.where); err != nil {
 				return nil, err
 			}
-			where[p.where] = c.node.Remote(id)
+			where[p.where] = c.node.At(p.where)
 		}
 	}
-	w, err := startWorkers(ctx, here, device, stderr)
+	w, err := startWorkers(ctx, here, cfg, c.log)
 	if err != nil {
 		return nil, err
 	}

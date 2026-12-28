@@ -26,8 +26,7 @@ systems by building it. That is the goal, not a product. Source of truth is
   Review Comments, and Effective Go into the rules this repo applies, and
   says which are enforced by the linter and which are checked in review.
 - `make check` (vet, golangci-lint, `go test -race`, 90% coverage per
-  package under `internal/`) passes before code is handed over for review.
-  CI runs the same.
+  package) passes before code is handed over for review. CI runs the same.
 - Comments are lean: a one-line doc comment on every exported identifier, an
   inline comment only for a *why* the code cannot say. Rationale goes in the
   walkthrough, the ADR, or the commit message.

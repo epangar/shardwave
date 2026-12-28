@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Per-package statement coverage from a Go cover profile. Exits 1 when any
-# package outside cmd/ is below the threshold.
+# package is below the threshold.
 #
 #   scripts/cover.sh cover.out 90
 set -euo pipefail
@@ -21,7 +21,6 @@ NR == 1 { next } # "mode:" header
 END {
 	failed = 0
 	for (pkg in stmts) {
-		if (pkg ~ /\/cmd\//) continue
 		pct = sprintf("%.1f", 100 * covered[pkg] / stmts[pkg]) + 0
 		printf "%6.1f%%  %s\n", pct, pkg
 		if (pct < min) failed = 1

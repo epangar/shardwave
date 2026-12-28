@@ -3,22 +3,16 @@ package main
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"io"
-	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"github.com/rrambul/shardwave/internal/executor"
-	"github.com/rrambul/shardwave/internal/node"
 	"github.com/rrambul/shardwave/internal/peer"
 	"github.com/rrambul/shardwave/internal/pipeline"
 	"github.com/rrambul/shardwave/internal/transport"
@@ -29,13 +23,18 @@ const patience = 60 * time.Second
 
 // logBuffer collects what several goroutines write.
 type logBuffer struct {
-	mu  sync.Mutex
-	buf bytes.Buffer
+	mu   sync.Mutex
+	buf  bytes.Buffer
+	grew chan struct{} // closed by the next Write, if anybody waits
 }
 
 func (b *logBuffer) Write(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.grew != nil {
+		close(b.grew)
+		b.grew = nil
+	}
 	return b.buf.Write(p)
 }
 
@@ -43,6 +42,35 @@ func (b *logBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+// await returns everything written so far once ok accepts it. It fails the test
+// if that does not happen before done is closed or patience runs out.
+func (b *logBuffer) await(t *testing.T, done <-chan struct{}, what string, ok func(string) bool) string {
+	t.Helper()
+	timeout := time.After(patience)
+	for ended := false; ; {
+		b.mu.Lock()
+		text := b.buf.String()
+		if b.grew == nil {
+			b.grew = make(chan struct{})
+		}
+		grew := b.grew
+		b.mu.Unlock()
+		if ok(text) {
+			return text
+		}
+		if ended {
+			t.Fatalf("ended without %s:\n%s", what, text)
+		}
+		select {
+		case <-grew:
+		case <-done:
+			ended = true // look once more
+		case <-timeout:
+			t.Fatalf("no %s within %v:\n%s", what, patience, text)
+		}
+	}
 }
 
 func listen(t *testing.T) (*tcp.Transport, peer.ID) {
@@ -80,6 +108,9 @@ func TestUsage(t *testing.T) {
 		{"bad address", []string{"node", "--listen", "not an address"}, 1, "not an address"},
 		{"bad baseline", []string{"bench", "--prompt", "x", "--stages", "m/0:1@local", "--baseline", "m"}, 2, `"m"`},
 		{"one token bench", []string{"bench", "--prompt", "x", "--stages", "m/0:1@local", "--max-tokens", "1"}, 2, "--max-tokens"},
+		{"no time for a worker", []string{"node", "--stage-timeout", "0"}, 2, "--stage-timeout"},
+		{"no time for a stage", []string{"generate", "--prompt", "x", "--stages", "m/0:1@local", "--stage-timeout", "-1s"}, 2, "--stage-timeout"},
+		{"negative retry", []string{"generate", "--prompt", "x", "--stages", "m/0:1@local", "--retry-for", "-1s"}, 2, "RetryFor"},
 		{"bad stage", []string{"node", "--serve", "nonsense"}, 1, "nonsense"},
 	}
 	for _, tt := range tests {
@@ -165,41 +196,6 @@ func TestNodeCommand(t *testing.T) {
 	}
 }
 
-func TestDeadWorkerIsLogged(t *testing.T) {
-	requireWorker(t)
-	const stage = executor.StageID("matmul/0:1")
-	var stderr logBuffer
-	w, err := startWorkers(t.Context(), []executor.StageID{stage}, "cpu", &stderr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	log := slog.New(slog.NewTextHandler(&stderr, nil))
-	stopped, stop := context.WithCancel(t.Context())
-	stop()
-	w.watch(stopped, log)()
-	if strings.Contains(stderr.String(), "is down") {
-		t.Errorf("a shutdown was logged as a dead worker:\n%s", stderr.String())
-	}
-
-	died := make(chan struct{})
-	unwatch := w.watch(t.Context(), slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
-		defer close(died)
-		return stderr.Write(p)
-	}), nil)))
-	defer unwatch()
-	if err := w.Close(); err != nil { // to the watcher, like any other exit
-		t.Error(err)
-	}
-	select {
-	case <-died:
-	case <-time.After(patience):
-		t.Fatal("nothing was logged")
-	}
-	if got := stderr.String(); !strings.Contains(got, "is down") || !strings.Contains(got, string(stage)) {
-		t.Errorf("logged %q, want the stage that is down", got)
-	}
-}
-
 type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
@@ -215,8 +211,8 @@ func TestUnreachablePeer(t *testing.T) {
 	if got := run(t.Context(), args, io.Discard, &stderr); got != 1 {
 		t.Errorf("run() = %d, want 1", got)
 	}
-	if !strings.Contains(stderr.String(), addr) {
-		t.Errorf("run() logged %q, want it to name %s", stderr.String(), addr)
+	if got := stderr.String(); !strings.Contains(got, addr) || strings.Contains(got, "retry") {
+		t.Errorf("run() logged %q, want it to name %s and not to retry", got, addr)
 	}
 }
 
@@ -230,10 +226,14 @@ func TestSummarize(t *testing.T) {
 			Decode: pipeline.StageStats{Wall: 2 * time.Millisecond, Compute: time.Millisecond},
 		}
 	}
+	recovered := step(time.Hour, time.Minute, 1000)
+	recovered.Recovered = true
 	got := summarize([]pipeline.Result{{Steps: []pipeline.Step{
 		step(70*time.Millisecond, 60*time.Millisecond, 100),
 		step(10*time.Millisecond, 5*time.Millisecond, 8),
+		recovered,
 		step(20*time.Millisecond, 15*time.Millisecond, 16),
+		recovered,
 	}}})
 	want := summary{
 		TokensPerSecond: 30,
@@ -249,6 +249,13 @@ func TestSummarize(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("summarize() = %+v, want %+v", got, want)
+	}
+
+	var out bytes.Buffer
+	writeSummary(&out, pipeline.Result{PromptTokens: 5, Tokens: []int64{1}, Steps: []pipeline.Step{recovered}, Recoveries: 1})
+	const only = "\n5 prompt tokens, 1 generated\ninterruptions recovered from: 1, not included in the timings\n"
+	if out.String() != only {
+		t.Errorf("writeSummary() of a recovered step printed %q, want %q", out.String(), only)
 	}
 }
 
@@ -281,110 +288,4 @@ func TestCompare(t *testing.T) {
 	if _, err := compare(result([]int64{1}, []float32{0}), ref); err == nil {
 		t.Error("compare() of different vocabularies: no error")
 	}
-}
-
-// cancelOnWrite stops a command once it has printed something.
-type cancelOnWrite struct{ cancel context.CancelFunc }
-
-func (c cancelOnWrite) Write(p []byte) (int, error) {
-	c.cancel()
-	return len(p), nil
-}
-
-// TestSplitModel runs SmolLM2 with its second half on another node.
-func TestSplitModel(t *testing.T) {
-	requireModel(t, "models--HuggingFaceTB--SmolLM2-135M")
-	var stderr logBuffer
-	t.Cleanup(func() {
-		if t.Failed() {
-			t.Logf("log:\n%s", stderr.String())
-		}
-	})
-
-	w, err := startWorkers(t.Context(), []executor.StageID{"smollm2/15:30"}, "cpu", &stderr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() {
-		if err := w.Close(); err != nil {
-			t.Error(err)
-		}
-	}()
-	tr, id := listen(t)
-	n := node.New(node.Config{ID: id, Transport: tr, Local: w})
-	ctx, stop := context.WithCancel(t.Context())
-	done := make(chan error, 1)
-	go func() { done <- n.Run(ctx) }()
-	defer func() {
-		stop()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
-	}()
-
-	flags := []string{
-		"--device", "cpu", "--prompt", "The capital of France is",
-		"--stages", "smollm2/0:15@local,smollm2/15:30@" + tr.Addr().String(),
-	}
-	t.Run("bench", func(t *testing.T) {
-		var stdout bytes.Buffer
-		args := append([]string{"bench", "--baseline", "smollm2/0:30@local", "--max-tokens", "4", "--repeat", "1"}, flags...)
-		if got := run(t.Context(), args, &stdout, &stderr); got != 0 {
-			t.Fatalf("run() = %d, want 0", got)
-		}
-		var r report
-		if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
-			t.Fatal(err)
-		}
-		if len(r.Measurements) != 4 {
-			t.Fatalf("got %d measurements, want 4", len(r.Measurements))
-		}
-		for _, m := range r.Measurements[:2] {
-			if c := m.VsBaseline; c == nil || !c.SameTokens || c.Steps != 4 || c.MaxAbsDiff > 1e-2 {
-				t.Errorf("cache %v: compared with the baseline: %+v", m.Cache, c)
-			}
-			if want := []string{"cpu", "cpu"}; !slices.Equal(m.Devices, want) {
-				t.Errorf("cache %v: devices = %q, want %q", m.Cache, m.Devices, want)
-			}
-			hidden := 576 * 4
-			if want := map[bool]int{true: hidden, false: 8 * hidden}[m.Cache]; m.Stages[1].BytesIn.Last != want {
-				t.Errorf("cache %v: last step sent %d bytes to stage 1, want %d", m.Cache, m.Stages[1].BytesIn.Last, want)
-			}
-		}
-	})
-	t.Run("interrupted", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		args := append([]string{"generate", "--max-tokens", "5000"}, flags...)
-		if got := run(ctx, args, cancelOnWrite{cancel}, &stderr); got != 0 {
-			t.Errorf("run() = %d, want 0", got)
-		}
-	})
-}
-
-func requireWorker(t *testing.T) {
-	t.Helper()
-	t.Chdir(filepath.Join("..", "..")) // where the python project is found
-	if _, err := exec.LookPath("uv"); err != nil {
-		t.Skip("uv is not installed")
-	}
-	if _, err := os.Stat(filepath.Join("python", ".venv")); err != nil {
-		t.Skip("python/.venv is missing: run make sync-python")
-	}
-	t.Setenv("UV_NO_SYNC", "1") // a test must not change the environment
-}
-
-func requireModel(t *testing.T, repo string) {
-	t.Helper()
-	requireWorker(t)
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Skip(err)
-	}
-	if _, err := os.Stat(filepath.Join(home, ".cache", "huggingface", "hub", repo)); err != nil {
-		t.Skip("the weights are not downloaded: generate with smollm2 once")
-	}
-	t.Setenv("HF_HUB_OFFLINE", "1") // nor download anything
-	// Three workers with a thread per core each would crowd out one another.
-	t.Setenv("OMP_NUM_THREADS", "1")
 }

@@ -16,10 +16,11 @@ import (
 // Worker is a running Python process that executes stages. Call Close even
 // after ErrWorkerExited.
 type Worker struct {
-	conn  net.Conn
-	proc  *process
-	grace time.Duration
-	wg    sync.WaitGroup
+	conn    net.Conn
+	proc    *process
+	grace   time.Duration
+	timeout time.Duration
+	wg      sync.WaitGroup
 
 	out  chan protocol.Frame // to writeLoop, the only writer on conn
 	dead chan struct{}       // closed by fail, after err is set
@@ -29,9 +30,10 @@ type Worker struct {
 	closeOnce sync.Once
 	closeErr  error
 
-	mu      sync.Mutex
-	lastID  uint64
-	pending map[uint64]chan answer
+	mu        sync.Mutex
+	lastID    uint64
+	pending   map[uint64]chan answer // what the worker owes, cancelled calls included
+	owesSince time.Time              // its last answer, or when pending stopped being empty
 }
 
 type answer struct {
@@ -39,17 +41,19 @@ type answer struct {
 	err  error
 }
 
-func newWorker(conn net.Conn, proc *process, grace time.Duration) *Worker {
+func newWorker(conn net.Conn, proc *process, cfg Config) *Worker {
 	w := &Worker{
 		conn:    conn,
 		proc:    proc,
-		grace:   grace,
+		grace:   cfg.closeGrace,
+		timeout: cfg.RequestTimeout,
 		out:     make(chan protocol.Frame),
 		dead:    make(chan struct{}),
 		pending: make(map[uint64]chan answer),
 	}
 	w.wg.Go(w.readLoop)
 	w.wg.Go(w.writeLoop)
+	w.wg.Go(w.watchdog)
 	w.wg.Go(func() {
 		<-proc.exited
 		w.fail(errors.New(proc.status()))
@@ -62,13 +66,12 @@ func newWorker(conn net.Conn, proc *process, grace time.Duration) *Worker {
 // the worker may still run it.
 func (w *Worker) Execute(ctx context.Context, req executor.Request) (executor.Response, error) {
 	id, answers := w.register()
-	defer w.forget(id)
-
 	msg, err := req.Message(id)
-	if err != nil {
-		return executor.Response{}, err
+	if err == nil {
+		err = w.send(ctx, protocol.MsgExecute, msg)
 	}
-	if err := w.send(ctx, protocol.MsgExecute, msg); err != nil {
+	if err != nil {
+		w.forget(id) // the worker never got it
 		return executor.Response{}, err
 	}
 	select {
@@ -90,21 +93,6 @@ func (w *Worker) Execute(ctx context.Context, req executor.Request) (executor.Re
 // way; the worker does not acknowledge it.
 func (w *Worker) Release(ctx context.Context, s executor.Session) error {
 	return w.send(ctx, protocol.MsgRelease, &protocol.Release{Session: s})
-}
-
-// Wait blocks until the worker is gone and returns why, or until ctx ends.
-func (w *Worker) Wait(ctx context.Context) error {
-	select {
-	case <-w.dead:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	select {
-	case <-w.proc.exited:
-		return fmt.Errorf("%w (%s)", w.err, w.proc.status())
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 // Close disconnects the worker, which makes it exit, and kills it after a
@@ -202,6 +190,9 @@ func (w *Worker) register() (uint64, <-chan answer) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.lastID++
+	if len(w.pending) == 0 {
+		w.owesSince = time.Now()
+	}
 	ch := make(chan answer, 1) // buffered so deliver never blocks
 	w.pending[w.lastID] = ch
 	return w.lastID, ch
@@ -213,17 +204,47 @@ func (w *Worker) forget(id uint64) {
 	delete(w.pending, id)
 }
 
-// deliver drops the answer to a cancelled call. An ID that was never issued
-// means that some other call would wait forever, so it is an error.
+// deliver hands a to its call, which may have been cancelled. An answer that
+// is not owed means that some other call would wait forever, so it is an error.
 func (w *Worker) deliver(id uint64, a answer) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if id == 0 || id > w.lastID {
+	ch, ok := w.pending[id]
+	if !ok {
 		return fmt.Errorf("answer to unknown request %d", id)
 	}
-	if ch, ok := w.pending[id]; ok {
-		delete(w.pending, id)
-		ch <- a
-	}
+	delete(w.pending, id)
+	w.owesSince = time.Now()
+	ch <- a
 	return nil
+}
+
+// watchdog kills a worker that hangs. It looks once per timeout while there is
+// nothing to wait for, and exactly when the time is up otherwise.
+func (w *Worker) watchdog() {
+	timer := time.NewTimer(w.timeout)
+	defer timer.Stop()
+	for {
+		select {
+		case <-timer.C:
+		case <-w.dead:
+			return
+		}
+		left := w.timeLeft()
+		if left <= 0 {
+			w.fail(fmt.Errorf("no answer within %v", w.timeout))
+			w.proc.kill() // it would not notice the closed connection
+			return
+		}
+		timer.Reset(left)
+	}
+}
+
+func (w *Worker) timeLeft() time.Duration {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.pending) == 0 {
+		return w.timeout
+	}
+	return w.timeout - time.Since(w.owesSince)
 }
