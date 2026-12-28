@@ -100,11 +100,11 @@ func send(t *testing.T, tr transport.Transport, to peer.ID, payload []byte) {
 
 func recv(t *testing.T, tr transport.Transport) (peer.ID, []byte) {
 	t.Helper()
-	from, payload, err := tr.Recv(waitCtx(t))
+	m, err := tr.Recv(waitCtx(t))
 	if err != nil {
 		t.Fatalf("Recv: %v", err)
 	}
-	return from, payload
+	return m.From, m.Payload
 }
 
 // linked returns two connected transports whose Connected events are read.
@@ -257,7 +257,7 @@ func TestSendErrors(t *testing.T) {
 	if err := a.Send(cancelled, idB, []byte("no")); !errors.Is(err, context.Canceled) {
 		t.Errorf("Send with a cancelled ctx = %v, want Canceled", err)
 	}
-	if _, _, err := b.Recv(cancelled); !errors.Is(err, context.Canceled) {
+	if _, err := b.Recv(cancelled); !errors.Is(err, context.Canceled) {
 		t.Errorf("Recv with a cancelled ctx = %v, want Canceled", err)
 	}
 
@@ -712,12 +712,14 @@ func TestClosedConnectionReplacesNothing(t *testing.T) {
 	recv(t, tr)
 }
 
-// Whoever takes a message can take the events before it without waiting.
+// Whoever takes a message can take the events before it without waiting, and
+// can tell its connection from those before.
 func TestEventsComeBeforeMessages(t *testing.T) {
 	lower, higher := newPair(t)
 	tr, addr := start(t, higher, Options{})
 	p := rawPeer{id: lower, version: protocol.Version}
 	const rounds = 40
+	var last uint64 // number of the connection before
 	for i := range rounds {
 		nc := rawDial(t, addr) // each replaces the one before
 		if err := p.handshake(nc); err != nil {
@@ -726,13 +728,22 @@ func TestEventsComeBeforeMessages(t *testing.T) {
 		if err := protocol.WriteFrame(nc, protocol.Frame{Type: protocol.MsgData}); err != nil {
 			t.Fatalf("WriteFrame: %v", err)
 		}
-		recv(t, tr)
+		m, err := tr.Recv(waitCtx(t))
+		if err != nil {
+			t.Fatalf("Recv: %v", err)
+		}
 		if got, want := len(tr.Events()), min(i, 1)+1; got != want {
 			t.Fatalf("round %d: %d events ready with the message, want %d", i, got, want)
 		}
-		for range min(i, 1) + 1 {
-			<-tr.Events()
+		if i > 0 {
+			if e := <-tr.Events(); e.Conn != last {
+				t.Errorf("round %d: connection %d ended, want %d", i, e.Conn, last)
+			}
 		}
+		if e := <-tr.Events(); e.Conn != m.Conn || e.Conn == last || e.Conn == 0 {
+			t.Errorf("round %d: connection %d began and the message is from %d, want the same new one", i, e.Conn, m.Conn)
+		}
+		last = m.Conn
 	}
 }
 
@@ -1000,7 +1011,7 @@ func TestClosed(t *testing.T) {
 	received := make(chan error, 1)
 	go func() {
 		for {
-			if _, _, err := a.Recv(context.Background()); err != nil {
+			if _, err := a.Recv(context.Background()); err != nil {
 				received <- err
 				return
 			}
@@ -1024,7 +1035,7 @@ func TestClosed(t *testing.T) {
 	if err := a.Send(t.Context(), idB, nil); !errors.Is(err, transport.ErrClosed) {
 		t.Errorf("Send = %v, want ErrClosed", err)
 	}
-	if _, _, err := a.Recv(t.Context()); !errors.Is(err, transport.ErrClosed) {
+	if _, err := a.Recv(t.Context()); !errors.Is(err, transport.ErrClosed) {
 		t.Errorf("Recv = %v, want ErrClosed", err)
 	}
 	if _, err := a.Connect(t.Context(), "127.0.0.1:1"); !errors.Is(err, transport.ErrClosed) {

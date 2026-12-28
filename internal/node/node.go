@@ -24,6 +24,7 @@ import (
 )
 
 // Config is what a Node is made of. Discovery, Local and Logger are optional.
+// The node keeps dialling the peers of Discovery whenever they are not connected.
 // To accept peers, call Listen on the transport before Run.
 type Config struct {
 	ID        peer.ID
@@ -49,10 +50,14 @@ type Node struct {
 
 	rejecting chan struct{}      // semaphore for refusals being sent
 	catchUp   chan chan struct{} // closed by the loop once it handled the events so far
+	conns     map[peer.ID]uint64 // number of the live connection; only for the loop
 
 	mu       sync.Mutex
 	started  bool
 	peers    map[peer.ID]Peer
+	changed  chan struct{}      // closed and replaced when peers changes
+	seen     map[string]peer.ID // who answered last at an address
+	dials    map[string]*dial   // in progress, by address
 	nextID   uint64
 	pending  map[uint64]call
 	running  map[*execution]struct{}
@@ -76,7 +81,11 @@ func New(cfg Config) *Node {
 		done:      make(chan struct{}),
 		rejecting: make(chan struct{}, maxRejecting),
 		catchUp:   make(chan chan struct{}),
+		conns:     make(map[peer.ID]uint64),
 		peers:     make(map[peer.ID]Peer),
+		changed:   make(chan struct{}),
+		seen:      make(map[string]peer.ID),
+		dials:     make(map[string]*dial),
 		pending:   make(map[uint64]call),
 		running:   make(map[*execution]struct{}),
 		sessions:  make(map[executor.Session]*session),
@@ -129,6 +138,7 @@ func (n *Node) Connect(ctx context.Context, addr string) (peer.ID, error) {
 	select {
 	case n.catchUp <- caughtUp:
 		<-caughtUp
+		n.sawPeer(addr, id)
 		return id, nil
 	case <-ctx.Done():
 		return peer.ID{}, fmt.Errorf("node: connect to %s: %w", addr, ctx.Err())
@@ -137,18 +147,13 @@ func (n *Node) Connect(ctx context.Context, addr string) (peer.ID, error) {
 	}
 }
 
-type inbound struct {
-	from    peer.ID
-	payload []byte
-}
-
 // serve returns after the receive loop has exited.
 func (n *Node) serve(ctx context.Context) error {
 	if n.cfg.Discovery != nil {
 		n.wg.Go(func() { n.connectDiscovered(ctx) })
 	}
 
-	messages := make(chan inbound)
+	messages := make(chan transport.Message)
 	received := make(chan error, 1)
 	n.wg.Go(func() { received <- n.receive(ctx, messages) })
 
@@ -165,8 +170,13 @@ func (n *Node) serve(ctx context.Context) error {
 			// The end of a peer's old connection must not cancel what it asks
 			// for on a new one, so the events that came first go first.
 			n.handleReady(ctx, events)
-			if err := n.dispatch(ctx, m.from, m.payload); err != nil {
-				n.log.Warn("message dropped", "peer", m.from.Short(), "err", err)
+			if n.conns[m.From] != m.Conn {
+				// Its connection has ended: nobody waits for an answer, and
+				// nothing would release a session that it opens.
+				continue
+			}
+			if err := n.dispatch(ctx, m.From, m.Payload); err != nil {
+				n.log.Warn("message dropped", "peer", m.From.Short(), "err", err)
 			}
 		case caughtUp := <-n.catchUp:
 			n.handleReady(ctx, events)
@@ -228,11 +238,7 @@ func (n *Node) connectDiscovered(ctx context.Context) {
 		return
 	}
 	for _, addr := range addrs {
-		n.wg.Go(func() {
-			if _, err := n.Connect(ctx, addr); err != nil && ctx.Err() == nil {
-				n.log.Warn("peer is unreachable", "addr", addr, "err", err)
-			}
-		})
+		n.wg.Go(func() { n.keepConnected(ctx, addr) })
 	}
 }
 
@@ -241,14 +247,18 @@ func (n *Node) handleEvent(ctx context.Context, ev transport.PeerEvent) {
 	defer n.mu.Unlock()
 	switch ev.Type {
 	case transport.Connected:
+		n.conns[ev.Peer] = ev.Conn
 		n.peers[ev.Peer] = Peer{ID: ev.Peer, Connected: true, Since: time.Now()}
 		n.log.Info("peer connected", "peer", ev.Peer.Short())
 	case transport.Disconnected:
+		delete(n.conns, ev.Peer)
 		n.peers[ev.Peer] = Peer{ID: ev.Peer, Since: time.Now()}
 		n.log.Info("peer disconnected", "peer", ev.Peer.Short(), "err", ev.Err)
 		n.failPendingLocked(ev.Peer)
 		n.dropGuestLocked(ctx, ev.Peer)
 	}
+	close(n.changed)
+	n.changed = make(chan struct{})
 }
 
 func (n *Node) disconnectAll() {
@@ -262,14 +272,14 @@ func (n *Node) disconnectAll() {
 }
 
 // receive returns the error that ended it, never nil.
-func (n *Node) receive(ctx context.Context, messages chan<- inbound) error {
+func (n *Node) receive(ctx context.Context, messages chan<- transport.Message) error {
 	for {
-		from, payload, err := n.cfg.Transport.Recv(ctx)
+		m, err := n.cfg.Transport.Recv(ctx)
 		if err != nil {
 			return err
 		}
 		select {
-		case messages <- inbound{from: from, payload: payload}:
+		case messages <- m:
 		case <-ctx.Done():
 			return ctx.Err()
 		}

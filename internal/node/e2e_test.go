@@ -33,13 +33,18 @@ type member struct {
 
 func join(t *testing.T, local executor.Executor) member {
 	t.Helper()
+	return joinAt(t, "127.0.0.1:0", local)
+}
+
+func joinAt(t *testing.T, addr string, local executor.Executor) member {
+	t.Helper()
 	identity, err := peer.Generate()
 	if err != nil {
 		t.Fatal(err)
 	}
 	tr := tcp.New(identity, tcp.Options{})
 	// Before Run, so that the address is known and peers can connect at once.
-	if err := tr.Listen(t.Context(), "127.0.0.1:0"); err != nil {
+	if err := tr.Listen(t.Context(), addr); err != nil {
 		t.Fatal(err)
 	}
 	n := node.New(node.Config{ID: identity.ID(), Transport: tr, Local: local})
@@ -144,5 +149,31 @@ func TestTwoNodes(t *testing.T) {
 				t.Errorf("stopped peer: error = %v, want ErrNotConnected", err)
 			}
 		})
+	}
+}
+
+// A node that was started again without a key file has a new identity.
+func TestNodeRestarts(t *testing.T) {
+	a, b := join(t, nil), join(t, mock.New("matmul/0:1"))
+	ctx, cancel := context.WithTimeout(t.Context(), patience)
+	defer cancel()
+	stage := a.At(b.addr)
+	req := executor.Request{Stage: "matmul/0:1", Input: protocol.NewF32([]float32{1, 2, 3, 4}, 2, 2)}
+	if _, err := stage.Execute(ctx, req); err != nil {
+		t.Fatal(err)
+	}
+
+	b.stop()
+	if _, err := stage.Execute(ctx, req); !errors.Is(err, transport.ErrNotConnected) {
+		t.Errorf("Execute() on a stopped node = %v, want ErrNotConnected", err)
+	}
+
+	joinAt(t, b.addr, mock.New("matmul/0:1"))
+	_, err := stage.Execute(ctx, req)
+	for errors.Is(err, transport.ErrNotConnected) && ctx.Err() == nil {
+		_, err = stage.Execute(ctx, req) // a may not have noticed the loss yet
+	}
+	if err != nil {
+		t.Errorf("Execute() after the restart = %v", err)
 	}
 }

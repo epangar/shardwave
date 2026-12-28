@@ -24,6 +24,7 @@ const writeChunk = 256 << 10
 // reader and writeLoop its only writer.
 type conn struct {
 	id           peer.ID
+	number       uint64 // set once registered
 	nc           net.Conn
 	in           *idleReader
 	r            *bufio.Reader // over in
@@ -78,7 +79,7 @@ func (r *idleReader) Read(p []byte) (int, error) {
 }
 
 // readLoop returns nil when the peer closed the connection between frames.
-func (c *conn) readLoop(inbox chan<- message) error {
+func (c *conn) readLoop(inbox chan<- transport.Message) error {
 	for {
 		f, err := protocol.ReadFrame(c.r)
 		switch {
@@ -98,7 +99,7 @@ func (c *conn) readLoop(inbox chan<- message) error {
 				return nil
 			}
 			select {
-			case inbox <- message{from: c.id, payload: f.Payload}:
+			case inbox <- transport.Message{From: c.id, Conn: c.number, Payload: f.Payload}:
 			case <-c.done:
 				return nil
 			}

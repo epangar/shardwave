@@ -369,16 +369,28 @@ func TestDisconnectDropsGuest(t *testing.T) {
 	})
 }
 
-func TestRequestReceivedAfterDisconnect(t *testing.T) {
+// The loop gets to a request only after the peer has lost the connection it
+// came on and opened another. The session of such a request would stay open
+// for as long as the peer is connected.
+func TestRequestFromEndedConnection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		local := &fakeExecutor{}
-		_, n, guest, _ := serving(t, local)
-		tr := n.cfg.Transport.(*fakeTransport)
-		tr.send = func(context.Context) error { return transport.ErrNotConnected }
+		nw := newNetwork()
+		tr := nw.host(1, 2)
+		if err := tr.Listen(t.Context(), "node"); err != nil {
+			t.Fatal(err)
+		}
+		n := New(Config{ID: id(1), Transport: &reconnectingTransport{fakeTransport: tr, late: true}, Local: local})
+		start(t, n)
+		guest := nw.host(2, 16)
+		connect(t, guest, "node")
 		guest.post(t, id(1), protocol.MsgExecute, execute(1, 's', "late"))
-		synctest.Wait()
-		if want := []string{"start late", "end late", "release s"}; !reflect.DeepEqual(local.calls(), want) {
-			t.Errorf("calls = %q, want %q", local.calls(), want)
+		guest.wantSilence(t)
+		if got := local.calls(); len(got) != 0 {
+			t.Errorf("calls = %q, want none", got)
+		}
+		if got := n.Peers(); len(got) != 1 || !got[0].Connected {
+			t.Errorf("Peers() = %v, want the guest connected", got)
 		}
 	})
 }
@@ -399,7 +411,7 @@ func TestRequestAfterReconnect(t *testing.T) {
 			}}
 			nw := newNetwork()
 			tr := nw.host(1, 2)
-			reconnecting := &reconnectingTransport{fakeTransport: tr, peer: id(2)}
+			reconnecting := &reconnectingTransport{fakeTransport: tr}
 			if err := tr.Listen(t.Context(), "node"); err != nil {
 				t.Fatal(err)
 			}
@@ -419,19 +431,25 @@ func TestRequestAfterReconnect(t *testing.T) {
 	}
 }
 
-// reconnectingTransport reports a new connection of peer right before each message.
+// reconnectingTransport reports a new connection of the sender right before
+// each message, which came on the new one unless late is set.
 type reconnectingTransport struct {
 	*fakeTransport
-	peer peer.ID
+	late bool
 }
 
-func (r *reconnectingTransport) Recv(ctx context.Context) (peer.ID, []byte, error) {
-	from, payload, err := r.fakeTransport.Recv(ctx)
-	if err == nil {
-		r.emit(transport.PeerEvent{Type: transport.Disconnected, Peer: r.peer})
-		r.emit(transport.PeerEvent{Type: transport.Connected, Peer: r.peer})
+func (r *reconnectingTransport) Recv(ctx context.Context) (transport.Message, error) {
+	m, err := r.fakeTransport.Recv(ctx)
+	if err != nil {
+		return m, err
 	}
-	return from, payload, err
+	next := m.Conn + 1
+	r.emit(transport.PeerEvent{Type: transport.Disconnected, Peer: m.From, Conn: m.Conn})
+	r.emit(transport.PeerEvent{Type: transport.Connected, Peer: m.From, Conn: next})
+	if !r.late {
+		m.Conn = next
+	}
+	return m, nil
 }
 
 // We reconnected while the node was busy: the end of the old connection must
@@ -718,7 +736,7 @@ func TestRunErrors(t *testing.T) {
 		if !errors.Is(err, errRecv) || !errors.Is(err, tr.closeErr) {
 			t.Errorf("Run() = %v, want both %v and %v", err, errRecv, tr.closeErr)
 		}
-		if _, _, err := tr.Recv(t.Context()); !errors.Is(err, transport.ErrClosed) {
+		if _, err := tr.Recv(t.Context()); !errors.Is(err, transport.ErrClosed) {
 			t.Errorf("transport after a failed Run: %v, want ErrClosed", err)
 		}
 	})
@@ -728,6 +746,6 @@ var errRecv = errors.New("recv failed")
 
 type brokenTransport struct{ *fakeTransport }
 
-func (*brokenTransport) Recv(context.Context) (peer.ID, []byte, error) {
-	return peer.ID{}, nil, errRecv
+func (*brokenTransport) Recv(context.Context) (transport.Message, error) {
+	return transport.Message{}, errRecv
 }

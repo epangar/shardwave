@@ -23,9 +23,17 @@ type Transport interface {
 	Listen(ctx context.Context, addr string) error
 	Connect(ctx context.Context, addr string) (peer.ID, error)
 	Send(ctx context.Context, to peer.ID, payload []byte) error
-	Recv(ctx context.Context) (from peer.ID, payload []byte, err error)
+	Recv(ctx context.Context) (Message, error)
 	Events() <-chan PeerEvent
 	Close() error
+}
+
+// Message is what a peer sent. It can be received after the end of the
+// connection it came on, and even after the peer has a new one.
+type Message struct {
+	From    peer.ID
+	Conn    uint64 // as in the events of that connection
+	Payload []byte
 }
 
 // Discovery finds addresses to hand to Transport.Connect.
@@ -46,5 +54,6 @@ const (
 type PeerEvent struct {
 	Type EventType
 	Peer peer.ID
-	Err  error // why, for Disconnected; nil after a clean close
+	Conn uint64 // tells the connections of a Transport apart; never 0
+	Err  error  // why, for Disconnected; nil after a clean close
 }

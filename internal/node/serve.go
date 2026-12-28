@@ -58,12 +58,7 @@ func (n *Node) handleExecute(ctx context.Context, from peer.ID, m *protocol.Exec
 		// overlap prev, and whatever cancels this one cancels prev too.
 		<-prev
 		resp, err := n.cfg.Local.Execute(execCtx, executor.RequestFrom(m))
-		err = n.answer(execCtx, from, m, resp, err)
-		if errors.Is(err, transport.ErrNotConnected) {
-			// The request may have been received after the Disconnected event, so
-			// that event did not release the session.
-			n.releaseLate(ctx, m.Session)
-		}
+		n.answer(execCtx, from, m, resp, err)
 	})
 }
 
@@ -100,12 +95,11 @@ func (n *Node) finish(e *execution, done chan struct{}) {
 	close(done)
 }
 
-// answer returns why the peer got no answer.
-func (n *Node) answer(ctx context.Context, to peer.ID, m *protocol.Execute, resp executor.Response, err error) error {
+func (n *Node) answer(ctx context.Context, to peer.ID, m *protocol.Execute, resp executor.Response, err error) {
 	if err == nil {
 		err = n.send(ctx, to, protocol.MsgResult, resp.Message(m.ID))
 		if err == nil {
-			return nil
+			return
 		}
 	}
 	// A result that cannot be sent, such as one that is too large, must not
@@ -116,7 +110,6 @@ func (n *Node) answer(ctx context.Context, to peer.ID, m *protocol.Execute, resp
 	if err != nil {
 		n.log.Warn("request not answered", "peer", to.Short(), "stage", m.Stage, "err", err)
 	}
-	return err
 }
 
 // reject refuses a request without blocking the receive loop on the send.
@@ -147,14 +140,6 @@ func (n *Node) handleRelease(ctx context.Context, from peer.ID, id executor.Sess
 	}
 	n.releaseLocked(ctx, id, s)
 	return nil
-}
-
-func (n *Node) releaseLate(ctx context.Context, id executor.Session) {
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	if s, ok := n.sessions[id]; ok {
-		n.releaseLocked(ctx, id, s)
-	}
 }
 
 // releaseLocked frees the session once the operations before it are done. ctx

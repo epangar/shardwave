@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -16,27 +17,30 @@ import (
 
 // network connects fakeTransports by address, in memory.
 type network struct {
-	mu    sync.Mutex
-	hosts map[string]*fakeTransport
+	mu       sync.Mutex
+	hosts    map[string]*fakeTransport
+	lastConn uint64
 }
 
 func newNetwork() *network { return &network{hosts: make(map[string]*fakeTransport)} }
 
-type message struct {
-	from    peer.ID
-	payload []byte
+// link is one end of a connection.
+type link struct {
+	to   *fakeTransport
+	conn uint64
 }
 
 type fakeTransport struct {
 	net    *network
 	id     peer.ID
-	inbox  chan message
+	inbox  chan transport.Message
 	events chan transport.PeerEvent
 	closed chan struct{}
 
-	links map[peer.ID]*fakeTransport // guarded by net.mu
+	links map[peer.ID]link // guarded by net.mu
 
 	// Hooks to make a call fail or block; nil means normal behavior.
+	connect  func(ctx context.Context, addr string) error
 	send     func(ctx context.Context) error
 	closeErr error
 }
@@ -49,10 +53,10 @@ func (nw *network) host(b byte, eventBuffer int) *fakeTransport {
 	return &fakeTransport{
 		net:    nw,
 		id:     id(b),
-		inbox:  make(chan message, 4096),
+		inbox:  make(chan transport.Message, 4096),
 		events: make(chan transport.PeerEvent, eventBuffer),
 		closed: make(chan struct{}),
-		links:  make(map[peer.ID]*fakeTransport),
+		links:  make(map[peer.ID]link),
 	}
 }
 
@@ -76,19 +80,31 @@ func (f *fakeTransport) Listen(_ context.Context, addr string) error {
 	return nil
 }
 
-func (f *fakeTransport) Connect(_ context.Context, addr string) (peer.ID, error) {
+func (f *fakeTransport) Connect(ctx context.Context, addr string) (peer.ID, error) {
+	if f.connect != nil {
+		if err := f.connect(ctx, addr); err != nil {
+			return peer.ID{}, err
+		}
+	}
+	select {
+	case <-f.closed:
+		return peer.ID{}, transport.ErrClosed
+	default:
+	}
 	f.net.mu.Lock()
 	to, ok := f.net.hosts[addr]
+	f.net.lastConn++
+	conn := f.net.lastConn
 	if ok {
-		f.links[to.id] = to
-		to.links[f.id] = f
+		f.links[to.id] = link{to, conn}
+		to.links[f.id] = link{f, conn}
 	}
 	f.net.mu.Unlock()
 	if !ok {
 		return peer.ID{}, errors.New("connection refused")
 	}
-	f.emit(transport.PeerEvent{Type: transport.Connected, Peer: to.id})
-	to.emit(transport.PeerEvent{Type: transport.Connected, Peer: f.id})
+	f.emit(transport.PeerEvent{Type: transport.Connected, Peer: to.id, Conn: conn})
+	to.emit(transport.PeerEvent{Type: transport.Connected, Peer: f.id, Conn: conn})
 	return to.id, nil
 }
 
@@ -101,13 +117,13 @@ func (f *fakeTransport) emit(ev transport.PeerEvent) {
 
 func (f *fakeTransport) disconnect(to *fakeTransport) {
 	f.net.mu.Lock()
-	_, ok := f.links[to.id]
+	l, ok := f.links[to.id]
 	delete(f.links, to.id)
 	delete(to.links, f.id)
 	f.net.mu.Unlock()
 	if ok {
-		f.emit(transport.PeerEvent{Type: transport.Disconnected, Peer: to.id})
-		to.emit(transport.PeerEvent{Type: transport.Disconnected, Peer: f.id})
+		f.emit(transport.PeerEvent{Type: transport.Disconnected, Peer: to.id, Conn: l.conn})
+		to.emit(transport.PeerEvent{Type: transport.Disconnected, Peer: f.id, Conn: l.conn})
 	}
 }
 
@@ -117,28 +133,31 @@ func (f *fakeTransport) Send(ctx context.Context, to peer.ID, payload []byte) er
 			return err
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	f.net.mu.Lock()
-	peer, ok := f.links[to]
+	l, ok := f.links[to]
 	f.net.mu.Unlock()
 	if !ok {
 		return transport.ErrNotConnected
 	}
 	select {
-	case peer.inbox <- message{from: f.id, payload: payload}:
+	case l.to.inbox <- transport.Message{From: f.id, Conn: l.conn, Payload: payload}:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
 }
 
-func (f *fakeTransport) Recv(ctx context.Context) (peer.ID, []byte, error) {
+func (f *fakeTransport) Recv(ctx context.Context) (transport.Message, error) {
 	select {
 	case m := <-f.inbox:
-		return m.from, m.payload, nil
+		return m, nil
 	case <-f.closed:
-		return peer.ID{}, nil, transport.ErrClosed
+		return transport.Message{}, transport.ErrClosed
 	case <-ctx.Done():
-		return peer.ID{}, nil, ctx.Err()
+		return transport.Message{}, ctx.Err()
 	}
 }
 
@@ -146,9 +165,10 @@ func (f *fakeTransport) Events() <-chan transport.PeerEvent { return f.events }
 
 func (f *fakeTransport) Close() error {
 	f.net.mu.Lock()
+	maps.DeleteFunc(f.net.hosts, func(_ string, host *fakeTransport) bool { return host == f })
 	links := make([]*fakeTransport, 0, len(f.links))
 	for _, l := range f.links {
-		links = append(links, l)
+		links = append(links, l.to)
 	}
 	f.net.mu.Unlock()
 	for _, l := range links {
@@ -169,19 +189,19 @@ func (f *fakeTransport) post(t *testing.T, to peer.ID, typ protocol.MsgType, m i
 // request returns the ID of the next Execute sent to f.
 func (f *fakeTransport) request(t *testing.T) uint64 {
 	t.Helper()
-	_, payload, err := f.Recv(t.Context())
+	m, err := f.Recv(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	frame, err := protocol.ReadFrame(bytes.NewReader(payload))
+	frame, err := protocol.ReadFrame(bytes.NewReader(m.Payload))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var m protocol.Execute
-	if err := m.UnmarshalBinary(frame.Payload); err != nil {
+	var req protocol.Execute
+	if err := req.UnmarshalBinary(frame.Payload); err != nil {
 		t.Fatal(err)
 	}
-	return m.ID
+	return req.ID
 }
 
 // answer waits until the network is idle and returns the next message, which
@@ -191,7 +211,7 @@ func (f *fakeTransport) answer(t *testing.T) (uint64, error) {
 	synctest.Wait()
 	select {
 	case m := <-f.inbox:
-		return decodeAnswer(t, m.payload)
+		return decodeAnswer(t, m.Payload)
 	default:
 		t.Fatal("no answer")
 		return 0, nil

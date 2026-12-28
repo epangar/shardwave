@@ -65,11 +65,6 @@ func (o Options) withDefaults() Options {
 	}
 }
 
-type message struct {
-	from    peer.ID
-	payload []byte
-}
-
 type queuedEvent struct {
 	transport.PeerEvent
 	ready chan struct{} // unless nil, closed once Events has the event
@@ -79,7 +74,7 @@ type queuedEvent struct {
 type Transport struct {
 	id         *peer.Identity
 	opts       Options
-	inbox      chan message
+	inbox      chan transport.Message
 	events     chan transport.PeerEvent
 	wake       chan struct{} // cap 1: queue is not empty
 	handshakes chan struct{} // semaphore
@@ -91,6 +86,7 @@ type Transport struct {
 	closed     bool
 	ln         net.Listener
 	conns      map[peer.ID]*conn
+	lastConn   uint64        // number of the newest entry of conns
 	registered chan struct{} // closed and replaced when conns gains an entry
 	queue      []queuedEvent
 }
@@ -100,7 +96,7 @@ func New(id *peer.Identity, opts Options) *Transport {
 	t := &Transport{
 		id:         id,
 		opts:       opts.withDefaults(),
-		inbox:      make(chan message, inboxSize),
+		inbox:      make(chan transport.Message, inboxSize),
 		events:     make(chan transport.PeerEvent, eventsSize),
 		wake:       make(chan struct{}, 1),
 		handshakes: make(chan struct{}, maxHandshakes),
@@ -323,8 +319,10 @@ func (t *Transport) register(c, outlived *conn) (rival *conn, err error) {
 		// losing the first: old is dead even if we have not noticed.
 		t.dropLocked(old, errSuperseded)
 	}
+	t.lastConn++
+	c.number = t.lastConn
 	t.conns[c.id] = c
-	t.emitLocked(queuedEvent{transport.PeerEvent{Type: transport.Connected, Peer: c.id}, c.announced})
+	t.emitLocked(queuedEvent{transport.PeerEvent{Type: transport.Connected, Peer: c.id, Conn: c.number}, c.announced})
 	close(t.registered)
 	t.registered = make(chan struct{})
 
@@ -401,7 +399,7 @@ func (t *Transport) removeLocked(c *conn, err error) {
 	delete(t.conns, c.id)
 	c.err = err
 	close(c.done)
-	t.emitLocked(queuedEvent{PeerEvent: transport.PeerEvent{Type: transport.Disconnected, Peer: c.id, Err: err}})
+	t.emitLocked(queuedEvent{PeerEvent: transport.PeerEvent{Type: transport.Disconnected, Peer: c.id, Conn: c.number, Err: err}})
 }
 
 // Send writes payload to a connected peer. It returns once the operating
@@ -430,19 +428,19 @@ func (t *Transport) Send(ctx context.Context, to peer.ID, payload []byte) error 
 
 // Recv returns the next message from any peer. Messages that arrived before
 // their sender disconnected are still delivered.
-func (t *Transport) Recv(ctx context.Context) (from peer.ID, payload []byte, err error) {
+func (t *Transport) Recv(ctx context.Context) (transport.Message, error) {
 	select {
 	case <-t.done: // wins over messages still in the inbox
-		return peer.ID{}, nil, transport.ErrClosed
+		return transport.Message{}, transport.ErrClosed
 	default:
 	}
 	select {
 	case m := <-t.inbox:
-		return m.from, m.payload, nil
+		return m, nil
 	case <-ctx.Done():
-		return peer.ID{}, nil, ctx.Err()
+		return transport.Message{}, ctx.Err()
 	case <-t.done:
-		return peer.ID{}, nil, transport.ErrClosed
+		return transport.Message{}, transport.ErrClosed
 	}
 }
 
