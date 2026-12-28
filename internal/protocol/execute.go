@@ -108,6 +108,7 @@ const (
 	CodeInternal     ErrorCode = 1
 	CodeUnknownStage ErrorCode = 2
 	CodeCacheMiss    ErrorCode = 3
+	CodeStageDown    ErrorCode = 4
 )
 
 // Error answers an Execute that failed. On the wire it is

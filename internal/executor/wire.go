@@ -54,6 +54,8 @@ func ErrorMessage(id uint64, err error) *protocol.Error {
 		m.Code = protocol.CodeUnknownStage
 	case errors.Is(err, ErrCacheMiss):
 		m.Code = protocol.CodeCacheMiss
+	case errors.Is(err, ErrStageDown):
+		m.Code = protocol.CodeStageDown
 	}
 	return m
 }
@@ -67,6 +69,8 @@ func ErrorFrom(m *protocol.Error) error {
 		sentinel = ErrUnknownStage
 	case protocol.CodeCacheMiss:
 		sentinel = ErrCacheMiss
+	case protocol.CodeStageDown:
+		sentinel = ErrStageDown
 	default:
 		return fmt.Errorf("executor: %s", m.Message)
 	}

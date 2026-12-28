@@ -15,6 +15,7 @@ import (
 var (
 	ErrUnknownStage = errors.New("executor: stage is not served here")
 	ErrCacheMiss    = errors.New("executor: session cache does not match position")
+	ErrStageDown    = errors.New("executor: stage is down")
 )
 
 // StageID names a unit of work, such as "gpt2/0:6" for a range of layers.

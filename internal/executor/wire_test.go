@@ -45,7 +45,7 @@ func TestResponseRoundTrip(t *testing.T) {
 }
 
 func TestErrorKeepsIdentity(t *testing.T) {
-	for _, want := range []error{executor.ErrUnknownStage, executor.ErrCacheMiss} {
+	for _, want := range []error{executor.ErrUnknownStage, executor.ErrCacheMiss, executor.ErrStageDown} {
 		wrapped := fmt.Errorf("%w: detail", want)
 		got := executor.ErrorFrom(executor.ErrorMessage(3, wrapped))
 		if !errors.Is(got, want) || got.Error() != wrapped.Error() {
@@ -53,7 +53,7 @@ func TestErrorKeepsIdentity(t *testing.T) {
 		}
 	}
 	got := executor.ErrorFrom(executor.ErrorMessage(3, errors.New("boom")))
-	if errors.Is(got, executor.ErrUnknownStage) || errors.Is(got, executor.ErrCacheMiss) {
+	if errors.Is(got, executor.ErrUnknownStage) || errors.Is(got, executor.ErrCacheMiss) || errors.Is(got, executor.ErrStageDown) {
 		t.Errorf("ErrorFrom(internal) = %v matches a sentinel", got)
 	}
 }
