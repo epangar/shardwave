@@ -40,7 +40,10 @@ def require_tokens(ids: np.ndarray, vocab: int) -> None:
 
 
 class LayerStage:
-    """Runs a range of layers and owns the KV caches of its sessions."""
+    """Runs a range of layers and owns the KV caches of its sessions.
+
+    Activations and logits are F32 outside the stage, whatever type the model has.
+    """
 
     def __init__(
         self,
@@ -50,6 +53,7 @@ class LayerStage:
     ):
         self.model = model
         self.device = device
+        self.dtype = next(model.parameters()).dtype
         self.max_sessions = max_sessions
         self.sessions: OrderedDict[bytes, list[KV]] = OrderedDict()
 
@@ -70,15 +74,37 @@ class LayerStage:
 
         start = time.perf_counter_ns()
         with torch.inference_mode():
-            out, cache = self.model(torch.from_numpy(req.input).to(self.device), req.pos, past)
+            x = torch.from_numpy(req.input).to(self.device)
+            if self.model.first > 0:
+                x = x.to(self.dtype)
+            out, cache = self.model(x, req.pos, past)
             # The copy waits for the device, so a failed pass raises before the
             # cache is stored and the session stays at its old position.
-            output = out.cpu().numpy()
+            output = out.float().cpu().numpy()
         nanos = time.perf_counter_ns() - start
 
         if req.use_cache:
             self._store(req.session, cache)
         return output, nanos
+
+    def next(self, req: Execute) -> tuple[np.ndarray, int]:
+        """Runs the layers and returns the most likely token instead of all logits.
+
+        The rules are those of sampler.next in Go: the lowest id wins a tie, and
+        NaN or an infinite maximum is an error.
+        """
+        if self.model.last != self.model.cfg.layers:
+            raise RequestError(
+                f"the stage ends at layer {self.model.last} of {self.model.cfg.layers},"
+                " only the last one can pick a token"
+            )
+        logits, nanos = self(req)
+        start = time.perf_counter_ns()
+        # argmax returns the first maximum, and takes NaN for one.
+        token = logits[0].argmax()
+        if not np.isfinite(logits[0, token]):
+            raise RequestError(f"cannot pick a token, the largest logit is {logits[0, token]}")
+        return np.array([token], np.int64), nanos + time.perf_counter_ns() - start
 
     def release(self, session: bytes) -> None:
         """Frees the cache of a session, if it has one."""

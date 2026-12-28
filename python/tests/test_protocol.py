@@ -1,4 +1,5 @@
 import json
+import re
 import socket
 from pathlib import Path
 
@@ -9,7 +10,8 @@ from wire import execute_bytes
 from shardwave_worker import protocol
 from shardwave_worker.protocol import ErrorCode, MsgType, RequestError
 
-GOLDEN = Path(__file__).parents[2] / "internal/protocol/testdata/golden.json"
+GO = Path(__file__).parents[2] / "internal/protocol"
+GOLDEN = GO / "testdata/golden.json"
 
 
 @pytest.fixture(scope="module")
@@ -32,6 +34,22 @@ def test_answers_match_go(golden):
     assert protocol.error_bytes(7, ErrorCode.CACHE_MISS, "gone") == golden["error"]
     assert protocol.parse_release(bytearray(golden["release"])) == b"\xab" * 16
     assert protocol.frame(MsgType.READY, golden["ready"])[:5].hex() == "000000200a"
+
+
+def go_constant(file, name):
+    source = (GO / file).read_text(encoding="utf-8")
+    pattern = rf"^(?:const |\t){name}\b[ \w]*= (\d+)(?: << (\d+))?(?: *//.*)?$"
+    m = re.search(pattern, source, re.MULTILINE)
+    assert m, f"{name} is not in {file}"
+    return int(m[1]) << int(m[2] or 0)
+
+
+def test_constants_match_go():
+    assert go_constant("protocol.go", "MaxPayloadSize") == protocol.MAX_PAYLOAD
+    assert go_constant("tensor.go", "maxDims") == protocol.MAX_DIMS
+    for code in ErrorCode:
+        name = "Code" + code.name.title().replace("_", "")
+        assert go_constant("execute.go", name) == code
 
 
 @pytest.mark.parametrize(

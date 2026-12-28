@@ -26,6 +26,8 @@ class Config:
     @classmethod
     def from_json(cls, c: dict) -> "Config":
         """Reads the Hugging Face config.json."""
+        if c.get("rope_scaling"):
+            raise ValueError(f"rope_scaling is not supported: {c['rope_scaling']}")
         return cls(
             vocab=c["vocab_size"],
             context=c["max_position_embeddings"],
@@ -51,7 +53,8 @@ def rotate(x: Tensor, rope: tuple[Tensor, Tensor]) -> Tensor:
     """Applies RoPE: turns each pair (x[i], x[i + half]) by an angle that grows with position."""
     cos, sin = rope
     a, b = x.chunk(2, dim=-1)
-    return torch.cat((a * cos - b * sin, b * cos + a * sin), dim=-1)
+    # The angles are F32, so the result is rounded only once, back to the type of x.
+    return torch.cat((a * cos - b * sin, b * cos + a * sin), dim=-1).to(x.dtype)
 
 
 class Attention(nn.Module):
