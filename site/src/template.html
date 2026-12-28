@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="{{htmlLang}}">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>{{title}}</title>
+    <meta name="description" content="{{description}}" />
+    <link rel="canonical" href="{{canonical}}" />
+    <link rel="icon" href="{{root}}assets/favicon.svg" type="image/svg+xml" />
+    <link rel="alternate" hreflang="en" href="https://rrambul.github.io/shardwave/" />
+    <link rel="alternate" hreflang="pt-BR" href="https://rrambul.github.io/shardwave/pt/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="{{canonical}}" />
+    <meta property="og:title" content="{{title}}" />
+    <meta property="og:description" content="{{description}}" />
+    <meta property="og:image" content="https://rrambul.github.io/shardwave/assets/og.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="theme-color" content="#F2B8D0" />
+    <link rel="preload" href="{{root}}assets/fonts/hanken-grotesk-latin.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="{{root}}assets/site.css" />
+    <script type="module" src="{{root}}assets/site.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">{{skip}}</a>
+    <p class="sr" aria-live="polite" data-copy-status></p>
+    <header class="top">
+      <a class="lockup" href="./">{{markNav}}<span>Shardwave</span></a>
+      <span class="status">{{status}}</span>
+      <nav aria-label="{{navLabel}}">
+        <a href="#wire">{{navWire}}</a>
+        <a href="#failure">{{navFailure}}</a>
+        <a href="#results">{{navResults}}</a>
+        <a href="#run">{{navRun}}</a>
+      </nav>
+      <div class="lang" role="group" aria-label="{{langLabel}}">{{langSwitch}}</div>
+      <a class="gh" href="{{repo}}">GitHub</a>
+    </header>
+
+    <main id="main">
+      <section class="hero" aria-labelledby="hero-title">
+        <h1 id="hero-title">{{heroTitle}}</h1>
+        <div class="offer">
+          <p class="lede">{{heroLede}}</p>
+          <a class="btn" href="#run">{{heroAction}}</a>
+        </div>
+        <figure class="spacetime" aria-labelledby="st-caption">
+          <ul class="heads" aria-label="{{headsLabel}}">
+            <li class="h0">{{head0}}</li>
+            <li class="h1"><b>{{nodeWord}} A</b> <span><span class="word">{{layersWord}}</span> 0–3</span></li>
+            <li class="h2"><b>{{nodeWord}} B</b> <span><span class="word">{{layersWord}}</span> 4–7</span></li>
+            <li class="h3"><b>{{nodeWord}} C</b> <span><span class="word">{{layersWord}}</span> 8–11</span></li>
+          </ul>
+          <div class="plot">
+            <div data-diagram data-notes="{{notes}}">{{diagram}}</div>
+            <button type="button" class="kill" data-kill="{{kill}}" data-again="{{again}}" hidden>{{kill}}</button>
+          </div>
+          <figcaption id="st-caption">
+            <p aria-live="polite" data-caption data-normal="{{capNormal}}" data-killed="{{capKilled}}">{{capNormal}}</p>
+            <p class="fine">{{capFine}}</p>
+          </figcaption>
+        </figure>
+      </section>
+
+      <section class="wire" id="wire" aria-labelledby="wire-title">
+        <div class="col">
+          <h2 id="wire-title">{{wireTitle}}</h2>
+          <p class="sub">{{wireLede}}</p>
+        </div>
+        <ol class="bands">
+          <li class="to1"><span><b>8 bytes</b> {{w1}}</span></li>
+          <li class="to1" style="--h: 3px"><span><b>{{b3072}} bytes</b> {{w2}}</span><i></i></li>
+          <li class="to2" style="--h: 3px"><span><b>{{b3072}} bytes</b> {{w3}}</span><i></i></li>
+          <li class="to2" style="--h: 3px"><span><b>{{b3072}} bytes</b> {{w4}}</span><i></i></li>
+          <li class="to3" style="--h: 3px"><span><b>{{b3072}} bytes</b> {{w5}}</span><i></i></li>
+          <li class="to3 big" style="--h: 196px"><span><b>{{b201028}} bytes</b> {{w6}}</span></li>
+        </ol>
+        <p class="after">{{wireAfter}}</p>
+      </section>
+
+      <section class="failure" id="failure" aria-labelledby="failure-title">
+        <div class="col">
+          <h2 id="failure-title">{{failTitle}}</h2>
+          <p class="sub">{{failLede}}</p>
+          <dl class="cases">
+            <div><dt>{{c1}}</dt><dd>{{c1d}}</dd></div>
+            <div><dt>{{c2}}</dt><dd>{{c2d}}</dd></div>
+            <div><dt>{{c3}}</dt><dd>{{c3d}}</dd></div>
+            <div><dt>{{c4}}</dt><dd>{{c4d}}</dd></div>
+          </dl>
+        </div>
+        <figure class="outage" aria-labelledby="outage-caption">
+          <figcaption id="outage-caption">{{outageCaption}}</figcaption>
+          <div data-outage data-labels="{{outageLabels}}">{{outage}}</div>
+        </figure>
+        <div class="col">
+          <p class="after">{{failAfter}}</p>
+        </div>
+      </section>
+
+      <section class="results" id="results" aria-labelledby="results-title">
+        <div class="col">
+          <h2 id="results-title">{{resTitle}}</h2>
+          <p class="sub">{{resLede}}</p>
+          <table>
+            <caption>{{resCaption}}</caption>
+            <thead class="sr">
+              <tr><th scope="col">{{resColModel}}</th><th scope="col">{{resColWhere}}</th><th scope="col">{{resColSpeed}}</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row" rowspan="2">GPT-2 124M</th><td>{{resOne}}</td><td><div class="bar"><i style="--w: 1"></i><b>132–134</b></div></td></tr>
+              <tr class="split"><td>{{resTwo}}</td><td><div class="bar"><i style="--w: 0.83"></i><b>107–115</b></div></td></tr>
+              <tr><th scope="row" rowspan="2">SmolLM2-135M</th><td>{{resOne}}</td><td><div class="bar"><i style="--w: 0.62"></i><b>80–84</b></div></td></tr>
+              <tr class="split"><td>{{resTwo}}</td><td><div class="bar"><i style="--w: 0.48"></i><b>63–64</b></div></td></tr>
+            </tbody>
+          </table>
+          <p class="after">{{resAfter}}</p>
+          <h3>{{notTitle}}</h3>
+          <ul class="not">
+            <li>{{n1}}</li>
+            <li>{{n2}}</li>
+            <li>{{n3}}</li>
+            <li>{{n4}}</li>
+            <li>{{n5}}</li>
+          </ul>
+        </div>
+      </section>
+
+      <section class="run" id="run" aria-labelledby="run-title">
+        <div class="col">
+          <h2 id="run-title">{{runTitle}}</h2>
+          <p class="sub">{{runLede}}</p>
+          <div class="code">
+            <pre tabindex="0"><code>git clone {{repo}} &amp;&amp; cd shardwave
+make sync-python
+make demo</code></pre>
+            <button type="button" class="copy" data-copy data-label="{{copy}}" data-done="{{copied}}" data-failed="{{copyFailed}}" hidden>{{copy}}</button>
+          </div>
+          <h3>{{twoTitle}}</h3>
+          <div class="terminals">
+            <div class="code t2">
+              <p>{{term1}}</p>
+              <pre tabindex="0"><code>bin/shardwave node --listen 127.0.0.1:7001 \
+  --serve gpt2/6:12</code></pre>
+              <button type="button" class="copy" data-copy data-label="{{copy}}" data-done="{{copied}}" data-failed="{{copyFailed}}" hidden>{{copy}}</button>
+            </div>
+            <div class="code">
+              <p>{{term2}}</p>
+              <pre tabindex="0"><code>bin/shardwave generate \
+  --stages gpt2/0:6@local,gpt2/6:12@127.0.0.1:7001 \
+  --max-tokens 900 --prompt "The capital of France is"</code></pre>
+              <button type="button" class="copy" data-copy data-label="{{copy}}" data-done="{{copied}}" data-failed="{{copyFailed}}" hidden>{{copy}}</button>
+            </div>
+          </div>
+          <p class="after">{{runAfter}}</p>
+        </div>
+      </section>
+
+      <section class="read" id="code" aria-labelledby="read-title">
+        <div class="col">
+          <h2 id="read-title">{{readTitle}}</h2>
+          <p class="sub">{{readLede}}</p>
+          <ul class="paths">
+            <li><a href="{{repo}}/tree/main/internal/pipeline">internal/pipeline</a><span>{{p1}}</span></li>
+            <li><a href="{{repo}}/tree/main/internal/node">internal/node</a><span>{{p2}}</span></li>
+            <li><a href="{{repo}}/tree/main/internal/transport/tcp">internal/transport/tcp</a><span>{{p3}}</span></li>
+            <li><a href="{{repo}}/tree/main/python">python</a><span>{{p4}}</span></li>
+            <li><a href="{{repo}}/tree/main/docs/adr">docs/adr</a><span>{{p5}}</span></li>
+            <li><a href="{{repo}}/tree/main/docs/experiments">docs/experiments</a><span>{{p6}}</span></li>
+          </ul>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <a class="lockup" href="./">{{markFoot}}<span>Shardwave</span></a>
+      <p>{{footLine}}</p>
+      <nav aria-label="{{footNav}}">
+        <a href="{{repo}}/blob/main/docs/NORTH_STAR.md">{{footPlan}}</a>
+        <a href="{{repo}}/blob/main/LICENSE">{{footLicense}}</a>
+        <a href="{{repo}}">GitHub</a>
+      </nav>
+    </footer>
+  </body>
+</html>

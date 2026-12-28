@@ -29,3 +29,6 @@ docs/experiments/**/raw/
 Thumbs.db
 .idea/
 .vscode/
+
+# Built landing page
+site/dist/

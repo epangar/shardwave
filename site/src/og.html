@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- The picture for link previews. assets/og.png is a 1200 x 630 screenshot of it. -->
+<meta charset="utf-8" />
+<link rel="stylesheet" href="../assets/site.css" />
+<style>
+  body { width: 1200px; height: 630px; overflow: hidden; position: relative; }
+  h1 { font-size: 104px; margin: 44px 60px 0; }
+  .lockup { font-size: 34px; margin: 44px 60px 0; }
+  .plot { position: absolute; top: 380px; left: 0; width: 1200px; height: 250px; }
+</style>
+<body>
+  <div class="lockup"><svg width="38" height="38" viewBox="0 0 32 32" fill="none"><path d="M6 2V30M26 2V30" stroke="#1B1B3A" stroke-width="5"/><path d="M8 6 24 13 8 20 24 27" stroke="#C2185B" stroke-width="4" stroke-linejoin="bevel"/></svg>Shardwave</div>
+  <h1>One model, passed between machines.</h1>
+  <div class="plot"></div>
+  <script type="module">
+    import { draw } from "../assets/diagram.js";
+    document.querySelector(".plot").innerHTML = draw(1200, false, {});
+  </script>
+</body>

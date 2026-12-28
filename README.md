@@ -2,7 +2,8 @@
 
 Open-source, decentralized P2P system for running AI models too large for a
 single GPU across multiple independent machines, via distributed model
-inference.
+inference. The [project page](https://rrambul.github.io/shardwave/) shows how it
+works; its source is in [`site/`](site/).
 
 **This is a learning project.** It is not a product and does not intend to
 become one. Decisions optimize for understanding distributed systems and
