@@ -37,19 +37,17 @@ func (s *sampler) next(logits []float32) (int64, error) {
 		return int64(best), nil
 	}
 
-	// Relative to the largest logit, so that exp cannot overflow.
-	weights := make([]float64, len(logits))
-	var sum float64
+	// The Gumbel-max trick: with this noise, the largest value is a draw from the
+	// softmax. A resumed generation has logits that differ by rounding, which
+	// changes the token here only if two values nearly tie. In a walk through
+	// the cumulative probabilities it would matter at every one of them.
+	token, highest := best, math.Inf(-1)
 	for i, l := range logits {
-		weights[i] = math.Exp((float64(l) - top) / s.temperature)
-		sum += weights[i]
-	}
-	r := s.rng.Float64() * sum
-	for i, w := range weights {
-		if r < w {
-			return int64(i), nil
+		noise := -math.Log(s.rng.ExpFloat64())
+		// Relative to the largest logit, so that the division cannot overflow.
+		if v := (float64(l)-top)/s.temperature + noise; v > highest {
+			token, highest = i, v
 		}
-		r -= w
 	}
-	return int64(best), nil // rounding left r at the very end
+	return int64(token), nil
 }

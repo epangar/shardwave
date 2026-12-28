@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand/v2"
 	"reflect"
 	"slices"
 	"strings"
@@ -288,6 +289,11 @@ func TestOptionsValidate(t *testing.T) {
 			t.Errorf("temperature %v was accepted", temperature)
 		}
 	}
+	for _, opts := range []Options{{MaxTokens: 1, StageTimeout: -1}, {MaxTokens: 1, RetryFor: -1}} {
+		if err := opts.Validate(); err == nil {
+			t.Errorf("%+v was accepted", opts)
+		}
+	}
 	if err := (Options{MaxTokens: 1, Temperature: 0.5}).Validate(); err != nil {
 		t.Errorf("Validate() = %v", err)
 	}
@@ -458,5 +464,36 @@ func TestSampler(t *testing.T) {
 		if _, err := s.next(logits); err == nil {
 			t.Errorf("next(%v) succeeded", logits)
 		}
+	}
+}
+
+// The logits of a resumed generation differ by rounding from those of an
+// undisturbed one: by 1e-4 for GPT-2, which has this many tokens. Ten times that
+// makes the test sharper.
+func TestSamplerToleratesRounding(t *testing.T) {
+	const vocab, rounding, draws = 50257, 1e-3, 200
+	rng := rand.New(rand.NewPCG(1, 2)) //nolint:gosec // reproducible test data
+	exact, rounded := make([]float32, vocab), make([]float32, vocab)
+	a, b := newSampler(1, 1), newSampler(1, 1)
+	differ := 0
+	for range draws {
+		for i := range exact {
+			exact[i] = float32(3 * rng.NormFloat64())
+			rounded[i] = exact[i] + float32(rounding*rng.NormFloat64())
+		}
+		want, err := a.next(exact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := b.next(rounded)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got != want {
+			differ++
+		}
+	}
+	if differ > 5 {
+		t.Errorf("%d of %d tokens changed", differ, draws)
 	}
 }

@@ -43,6 +43,13 @@ type Options struct {
 	Temperature float64 // 0 always picks the most likely token
 	Seed        uint64
 	KeepLogits  bool // fill Step.Logits
+
+	StageTimeout time.Duration // limit for one request to a stage; 0 is none
+	// RetryFor is how long to keep trying to get past a lost stage, from its
+	// first failure since the last progress; 0 gives up at once. An attempt that
+	// is under way may finish later.
+	RetryFor time.Duration
+	OnRetry  func(error) // told about each failure that is retried, unless nil
 }
 
 // Validate reports whether Generate accepts o.
@@ -52,6 +59,9 @@ func (o Options) Validate() error {
 	}
 	if !(o.Temperature >= 0) || math.IsInf(o.Temperature, 1) { // the negation also catches NaN
 		return fmt.Errorf("pipeline: temperature %v is not a finite number from 0", o.Temperature)
+	}
+	if o.StageTimeout < 0 || o.RetryFor < 0 {
+		return fmt.Errorf("pipeline: StageTimeout %v and RetryFor %v must not be negative", o.StageTimeout, o.RetryFor)
 	}
 	return nil
 }
@@ -63,6 +73,7 @@ type Result struct {
 	Tokens       []int64
 	PromptTokens int
 	Steps        []Step
+	Recoveries   int // interruptions overcome, each in one or more attempts
 }
 
 // Step is what it takes to get one token. A long prefill passes through the
@@ -73,6 +84,12 @@ type Step struct {
 	Stages []StageStats
 	Decode StageStats // turning tokens into text; zero if the token ended the text
 	Logits []float32  // nil unless Options.KeepLogits is set
+
+	// Recovered marks a step that is not comparable to others: a failure
+	// interrupted it, or one in the step before made it fill the caches again.
+	// Wall then includes the failed attempts and the waiting, Tokens and Stages
+	// only the attempt that succeeded.
+	Recovered bool
 }
 
 // StageStats is the cost of one stage in one step. Bytes count tensor data
@@ -158,44 +175,60 @@ func parseStage(id executor.StageID) (model string, first, end int, err error) {
 // Generate continues prompt until the model ends the text or MaxTokens is
 // reached. It calls onText, unless nil, with each piece of Result.Text as it
 // becomes available. On error the Result holds what was generated before it.
+//
+// With Options.RetryFor it survives the loss of a stage: it runs the prompt and
+// the tokens so far through all stages in a new session, and goes on.
 func (p *Pipeline) Generate(ctx context.Context, prompt string, opts Options, onText func(string)) (res Result, err error) {
 	if err := opts.Validate(); err != nil {
 		return Result{}, err
 	}
 	sample := newSampler(opts.Temperature, opts.Seed)
-	session := executor.NewSession()
-	defer func() { err = errors.Join(err, p.release(ctx, session)) }()
+	g := &generation{p: p, opts: opts, session: executor.NewSession()}
+	defer func() {
+		res.Recoveries = g.recoveries
+		err = errors.Join(err, g.close(ctx))
+	}()
 
-	eos, err := p.tokens(ctx, session, "eos", nil)
+	eos, err := g.tokens(ctx, "eos", nil)
 	if err != nil {
-		return Result{}, err
+		return res, err
 	}
-	input, err := p.tokens(ctx, session, "encode", []byte(prompt))
+	seq, err := g.tokens(ctx, "encode", []byte(prompt)) // grows by each new token
 	if err != nil {
-		return Result{}, err
+		return res, err
 	}
-	if len(input) == 0 {
-		return Result{}, errors.New("pipeline: prompt has no tokens")
+	if len(seq) == 0 {
+		return res, errors.New("pipeline: prompt has no tokens")
 	}
 
-	res.PromptTokens = len(input)
+	res.PromptTokens = len(seq)
 	out := textStream{onText: onText}
 	defer func() {
 		out.flush()
 		res.Text = out.text.String()
 	}()
 
-	pos := 0
 	for len(res.Tokens) < opts.MaxTokens {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
-		start := time.Now()
-		logits, stats, err := p.forward(ctx, session, opts.UseCache, pos, input)
+		start, recoveries := time.Now(), g.recoveries
+		refill := opts.UseCache && g.cached == 0 && len(res.Tokens) > 0
+		var step Step
+		finish := func() {
+			step.Recovered = refill || g.recoveries > recoveries
+			step.Wall = time.Since(start)
+			res.Steps = append(res.Steps, step)
+		}
+		var logits []float32
+		err := g.try(ctx, func() (err error) {
+			step.Tokens = len(seq) - g.cached
+			logits, step.Stages, err = g.forward(ctx, seq)
+			return err
+		})
 		if err != nil {
 			return res, err
 		}
-		step := Step{Tokens: len(input), Stages: stats}
 		if opts.KeepLogits {
 			step.Logits = logits
 		}
@@ -204,50 +237,48 @@ func (p *Pipeline) Generate(ctx context.Context, prompt string, opts Options, on
 			return res, err
 		}
 		if slices.Contains(eos, token) {
-			step.Wall = time.Since(start)
-			res.Steps = append(res.Steps, step)
+			finish()
 			return res, nil
 		}
-		// The whole text each time: a character can span tokens.
-		res.Tokens = append(res.Tokens, token)
-		text, decode, err := p.decode(ctx, session, res.Tokens)
+		seq = append(seq, token)
+		var text []byte
+		err = g.try(ctx, func() (err error) {
+			// The whole text each time: a character can span tokens.
+			text, step.Decode, err = g.decode(ctx, seq[res.PromptTokens:])
+			return err
+		})
 		if err != nil {
-			res.Tokens = res.Tokens[:len(res.Tokens)-1] // keep Tokens in step with Text
-			return res, err
+			return res, err // without token, to keep Tokens in step with Text
 		}
-		step.Decode = decode
-		step.Wall = time.Since(start)
-		res.Steps = append(res.Steps, step)
+		res.Tokens = append(res.Tokens, token)
+		finish()
 		if err := out.update(text); err != nil {
 			return res, err
-		}
-
-		if opts.UseCache {
-			pos += len(input)
-			input = []int64{token}
-		} else {
-			input = append(input, token)
 		}
 	}
 	return res, nil
 }
 
-// forward runs every stage and returns the logits of the last position.
-func (p *Pipeline) forward(ctx context.Context, session executor.Session, useCache bool, pos int, input []int64) ([]float32, []StageStats, error) {
-	stats := make([]StageStats, len(p.stages))
-	for useCache && len(input) > maxPassTokens {
-		if _, err := p.pass(ctx, session, true, pos, input[:maxPassTokens], stats); err != nil {
+// forward runs every stage on the tokens of seq that are not cached and
+// returns the logits of the last position.
+func (g *generation) forward(ctx context.Context, seq []int64) ([]float32, []StageStats, error) {
+	stats := make([]StageStats, len(g.p.stages))
+	pos := g.cached
+	for g.opts.UseCache && len(seq)-pos > maxPassTokens {
+		if _, err := g.pass(ctx, pos, seq[pos:pos+maxPassTokens], stats); err != nil {
 			return nil, nil, err
 		}
 		pos += maxPassTokens
-		input = input[maxPassTokens:]
 	}
-	x, err := p.pass(ctx, session, useCache, pos, input, stats)
+	x, err := g.pass(ctx, pos, seq[pos:], stats)
 	if err != nil {
 		return nil, nil, err
 	}
+	if g.opts.UseCache {
+		g.cached = len(seq)
+	}
 
-	last := p.stages[len(p.stages)-1].ID
+	last := g.p.stages[len(g.p.stages)-1].ID
 	if x.DType != protocol.F32 || len(x.Shape) != 2 || x.Shape[0] != 1 || x.Shape[1] == 0 {
 		return nil, nil, fmt.Errorf("pipeline: final stage %q does not end the model: it returned dtype %d of shape %v, want F32 logits [1 vocab]", last, x.DType, x.Shape)
 	}
@@ -259,18 +290,18 @@ func (p *Pipeline) forward(ctx context.Context, session executor.Session, useCac
 }
 
 // pass sends input through every stage once and adds the cost to stats.
-func (p *Pipeline) pass(ctx context.Context, session executor.Session, useCache bool, pos int, input []int64, stats []StageStats) (protocol.Tensor, error) {
+func (g *generation) pass(ctx context.Context, pos int, input []int64, stats []StageStats) (protocol.Tensor, error) {
 	x := protocol.NewI64(input, 1, len(input))
-	for i, s := range p.stages {
-		out, cost, err := execute(ctx, s.Executor, executor.Request{
-			Session: session, Stage: s.ID, UseCache: useCache, Pos: pos, Input: x,
+	for i, s := range g.p.stages {
+		out, cost, err := execute(ctx, g.opts.StageTimeout, s.Executor, executor.Request{
+			Session: g.session, Stage: s.ID, UseCache: g.opts.UseCache, Pos: pos, Input: x,
 		})
 		if err != nil {
 			return protocol.Tensor{}, err
 		}
 		stats[i] = stats[i].plus(cost)
 		x = out
-		if i < len(p.stages)-1 {
+		if i < len(g.p.stages)-1 {
 			if x.DType != protocol.F32 || len(x.Shape) != 3 || x.Shape[0] != 1 || x.Shape[1] != len(input) {
 				return protocol.Tensor{}, fmt.Errorf("pipeline: stage %q returned dtype %d of shape %v, want F32 [1 %d hidden]", s.ID, x.DType, x.Shape, len(input))
 			}
@@ -279,10 +310,21 @@ func (p *Pipeline) pass(ctx context.Context, session executor.Session, useCache 
 	return x, nil
 }
 
-func execute(ctx context.Context, e executor.Executor, req executor.Request) (protocol.Tensor, StageStats, error) {
+// execute runs req on e, for at most timeout unless that is 0.
+func execute(ctx context.Context, timeout time.Duration, e executor.Executor, req executor.Request) (protocol.Tensor, StageStats, error) {
+	limited := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		limited, cancel = context.WithTimeoutCause(ctx, timeout, ErrStageTimeout)
+		defer cancel()
+	}
 	start := time.Now()
-	resp, err := e.Execute(ctx, req)
+	resp, err := e.Execute(limited, req)
 	if err != nil {
+		// The cause tells this limit from a deadline that ctx had already.
+		if errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(limited), ErrStageTimeout) && ctx.Err() == nil {
+			err = fmt.Errorf("%w: limit %v", ErrStageTimeout, timeout)
+		}
 		return protocol.Tensor{}, StageStats{}, stageError(req.Stage, err)
 	}
 	return resp.Output, StageStats{
@@ -296,7 +338,7 @@ func (p *Pipeline) Devices(ctx context.Context) (devices []string, err error) {
 	session := executor.NewSession()
 	defer func() { err = errors.Join(err, p.release(ctx, session)) }()
 	for _, s := range p.stages {
-		out, _, err := execute(ctx, s.Executor, executor.Request{
+		out, _, err := execute(ctx, 0, s.Executor, executor.Request{
 			Session: session, Stage: s.ID + "/device", Input: protocol.NewU8(nil),
 		})
 		if err != nil {
@@ -312,29 +354,35 @@ func (p *Pipeline) textStage(name string) executor.StageID {
 	return p.stages[0].ID + executor.StageID("/"+name)
 }
 
-func (p *Pipeline) text(ctx context.Context, session executor.Session, name string, input protocol.Tensor) (protocol.Tensor, StageStats, error) {
-	return execute(ctx, p.stages[0].Executor, executor.Request{Session: session, Stage: p.textStage(name), Input: input})
+func (g *generation) text(ctx context.Context, name string, input protocol.Tensor) (protocol.Tensor, StageStats, error) {
+	return execute(ctx, g.opts.StageTimeout, g.p.stages[0].Executor, executor.Request{
+		Session: g.session, Stage: g.p.textStage(name), Input: input,
+	})
 }
 
-func (p *Pipeline) tokens(ctx context.Context, session executor.Session, name string, input []byte) ([]int64, error) {
-	out, _, err := p.text(ctx, session, name, protocol.NewU8(input))
+func (g *generation) tokens(ctx context.Context, name string, input []byte) ([]int64, error) {
+	var out protocol.Tensor
+	err := g.try(ctx, func() (err error) {
+		out, _, err = g.text(ctx, name, protocol.NewU8(input))
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
 	ids, err := out.Int64s()
 	if err != nil {
-		return nil, stageError(p.textStage(name), err)
+		return nil, stageError(g.p.textStage(name), err)
 	}
 	return ids, nil
 }
 
-func (p *Pipeline) decode(ctx context.Context, session executor.Session, tokens []int64) ([]byte, StageStats, error) {
-	out, cost, err := p.text(ctx, session, "decode", protocol.NewI64(tokens, 1, len(tokens)))
+func (g *generation) decode(ctx context.Context, tokens []int64) ([]byte, StageStats, error) {
+	out, cost, err := g.text(ctx, "decode", protocol.NewI64(tokens, 1, len(tokens)))
 	if err != nil {
 		return nil, StageStats{}, err
 	}
 	if out.DType != protocol.U8 {
-		return nil, StageStats{}, fmt.Errorf("pipeline: stage %q returned dtype %d, want U8", p.textStage("decode"), out.DType)
+		return nil, StageStats{}, fmt.Errorf("pipeline: stage %q returned dtype %d, want U8", g.p.textStage("decode"), out.DType)
 	}
 	return out.Data, cost, nil
 }
