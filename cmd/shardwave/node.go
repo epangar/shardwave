@@ -16,6 +16,7 @@ import (
 	"github.com/rrambul/shardwave/internal/executor/python"
 	"github.com/rrambul/shardwave/internal/node"
 	"github.com/rrambul/shardwave/internal/peer"
+	"github.com/rrambul/shardwave/internal/transport"
 	"github.com/rrambul/shardwave/internal/transport/tcp"
 )
 
@@ -47,7 +48,7 @@ func runNode(ctx context.Context, args []string, _, stderr io.Writer, log *slog.
 
 	cfg := node.Config{
 		ID:        id.ID(),
-		Discovery: static.New(splitList(*peers)...),
+		Discovery: []transport.Discovery{static.New(splitList(*peers)...)},
 		Logger:    log,
 	}
 	if ids := splitList(*serve); len(ids) > 0 {

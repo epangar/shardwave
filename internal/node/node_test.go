@@ -244,7 +244,7 @@ func TestDiscovery(t *testing.T) {
 		nw, _, _, _ := serving(t, nil)
 		var logs bytes.Buffer
 		n := New(Config{
-			ID: id(4), Transport: nw.host(4, 0), Discovery: staticPeers{"down", "node"},
+			ID: id(4), Transport: nw.host(4, 0), Discovery: []transport.Discovery{staticPeers{"down", "node"}},
 			Logger: slog.New(slog.NewTextHandler(&logs, nil)),
 		})
 		stop := start(t, n)
@@ -259,7 +259,7 @@ func TestDiscovery(t *testing.T) {
 		}
 
 		// A node that cannot discover anyone still serves.
-		start(t, New(Config{ID: id(5), Transport: nw.listen(t, 5, "five"), Discovery: brokenDiscovery{}}))
+		start(t, New(Config{ID: id(5), Transport: nw.listen(t, 5, "five"), Discovery: []transport.Discovery{brokenDiscovery{}}}))
 		connect(t, nw.host(6, 16), "five")
 	})
 }
