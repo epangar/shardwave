@@ -12,7 +12,7 @@ import (
 
 const (
 	minRetryDelay = 100 * time.Millisecond
-	maxRetryDelay = 5 * time.Second
+	maxRetryDelay = time.Second // a retry runs the text again up to the lost stage
 )
 
 // ErrStageTimeout reports a request that took longer than Options.StageTimeout.

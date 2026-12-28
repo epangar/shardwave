@@ -76,14 +76,16 @@ func (m *fakeModel) Execute(ctx context.Context, req executor.Request) (executor
 
 func (m *fakeModel) layers(req executor.Request) (executor.Response, error) {
 	seq := req.Input.Shape[1]
+	name, pick := strings.CutSuffix(string(req.Stage), "/next")
+	stage := executor.StageID(name)
 	if req.UseCache {
-		if req.Pos != m.cached[req.Stage] {
+		if req.Pos != m.cached[stage] {
 			return executor.Response{}, executor.ErrCacheMiss
 		}
 		if m.cached == nil {
 			m.cached = make(map[executor.StageID]int)
 		}
-		m.cached[req.Stage] += seq
+		m.cached[stage] += seq
 	} else if req.Pos != 0 {
 		return executor.Response{}, fmt.Errorf("position %d without a cache", req.Pos)
 	}
@@ -94,11 +96,14 @@ func (m *fakeModel) layers(req executor.Request) (executor.Response, error) {
 		}
 		return executor.Response{Output: protocol.NewF32(make([]float32, 4*seq), 1, seq, 4), Compute: time.Nanosecond}, nil
 	}
-	logits := make([]float32, eosToken+1)
 	next := eosToken
 	if done := req.Pos + seq - m.promptLen; done >= 0 && done < len(m.script) {
 		next = int(m.script[done])
 	}
+	if pick {
+		return executor.Response{Output: protocol.NewI64([]int64{int64(next)}, 1), Compute: time.Nanosecond}, nil
+	}
+	logits := make([]float32, eosToken+1)
 	logits[next] = 50
 	return executor.Response{Output: protocol.NewF32(logits, 1, len(logits)), Compute: time.Nanosecond}, nil
 }
@@ -239,9 +244,64 @@ func TestStats(t *testing.T) {
 		t.Errorf("Tokens = %v, want [%d]", res.Tokens, 'x')
 	}
 
-	res, err = newPipeline(t, &fakeModel{}).Generate(t.Context(), "abc", Options{MaxTokens: 1}, nil)
-	if err != nil || res.Steps[0].Logits != nil {
-		t.Errorf("Logits = %v, %v, want none unless asked for", res.Steps[0].Logits, err)
+	for _, tt := range []struct {
+		temperature float64
+		stage       executor.StageID
+		bytes       int
+	}{
+		{0, "org/m/2:3/next", 8},
+		{1, "org/m/2:3", (eosToken + 1) * 4},
+	} {
+		res, err := newPipeline(t, &fakeModel{}).Generate(t.Context(), "abc", Options{MaxTokens: 1, Temperature: tt.temperature}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := res.Steps[0].Logits; got != nil {
+			t.Errorf("temperature %v: Logits = %v, want none unless asked for", tt.temperature, got)
+		}
+		if got := res.Steps[0].Stages[1]; got.Stage != tt.stage || got.BytesOut != tt.bytes {
+			t.Errorf("temperature %v: %d bytes from %s, want %d from %s", tt.temperature, got.BytesOut, got.Stage, tt.bytes, tt.stage)
+		}
+	}
+}
+
+func TestOneStageHoldsTheModel(t *testing.T) {
+	for _, keepLogits := range []bool{false, true} {
+		var asked []executor.StageID
+		m := &fakeModel{script: "xy", hook: func(_ context.Context, req executor.Request) (*protocol.Tensor, error) {
+			if strings.Count(string(req.Stage), "/") == 2 || strings.HasSuffix(string(req.Stage), "/next") {
+				asked = append(asked, req.Stage)
+			}
+			return nil, nil
+		}}
+		p, err := New([]Stage{{ID: "org/m/0:2", Executor: m}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := p.Generate(t.Context(), "abc", Options{MaxTokens: 9, UseCache: true, KeepLogits: keepLogits}, nil)
+		if err != nil || res.Text != "xy" {
+			t.Errorf("KeepLogits %t: Generate() = %q, %v, want xy", keepLogits, res.Text, err)
+		}
+		want := executor.StageID("org/m/0:2/next")
+		if keepLogits {
+			want = "org/m/0:2"
+		}
+		if !slices.Equal(asked, []executor.StageID{want, want, want}) {
+			t.Errorf("KeepLogits %t: asked %q, want %s three times", keepLogits, asked, want)
+		}
+	}
+}
+
+func TestOlderNode(t *testing.T) {
+	m := &fakeModel{hook: func(_ context.Context, req executor.Request) (*protocol.Tensor, error) {
+		if strings.HasSuffix(string(req.Stage), "/next") {
+			return nil, executor.ErrUnknownStage
+		}
+		return nil, nil
+	}}
+	_, err := newPipeline(t, m).Generate(t.Context(), "abc", Options{MaxTokens: 1, RetryFor: time.Hour}, nil)
+	if !errors.Is(err, executor.ErrUnknownStage) || !strings.Contains(err.Error(), `if "org/m/2:3" is served there, that node runs an older version`) {
+		t.Errorf("Generate() = %v, want ErrUnknownStage and its likely cause", err)
 	}
 }
 
@@ -261,11 +321,14 @@ func TestGenerateRejects(t *testing.T) {
 		{"empty prompt", "", Options{MaxTokens: 1}, "", nil, "no tokens"},
 		{"bad eos", "a", Options{MaxTokens: 1}, "org/m/0:2/eos", tensor(protocol.NewU8(nil)), "org/m/0:2/eos"},
 		{"bad encode", "a", Options{MaxTokens: 1}, "org/m/0:2/encode", tensor(protocol.NewU8(nil)), "org/m/0:2/encode"},
-		{"bad decode", "a", Options{MaxTokens: 1}, "org/m/0:2/decode", tensor(protocol.NewI64(nil, 0)), "org/m/0:2/decode"},
-		{"stage ends too early", "a", Options{MaxTokens: 1}, "org/m/0:2", tensor(protocol.NewF32([]float32{1}, 1, 1)), "hidden"},
-		{"final stage is not final", "a", Options{MaxTokens: 1}, "org/m/2:3", tensor(protocol.NewF32([]float32{1}, 1, 1, 1)), "does not end the model"},
-		{"corrupt logits", "a", Options{MaxTokens: 1}, "org/m/2:3", &protocol.Tensor{DType: protocol.F32, Shape: []int{1, 2}}, "malformed"},
-		{"nan", "a", Options{MaxTokens: 1}, "org/m/2:3", tensor(protocol.NewF32([]float32{1, nan}, 1, 2)), "NaN"},
+		{"bad decode", "a", Options{MaxTokens: 1}, "org/m/0:2/decode", tensor(protocol.NewI64(nil, 0)), `"org/m/0:2/decode" returned dtype I64, want U8`},
+		{"stage ends too early", "a", Options{MaxTokens: 1}, "org/m/0:2", tensor(protocol.NewF32([]float32{1}, 1, 1)), "returned dtype F32 of shape [1 1], want F32 [1 1 hidden]"},
+		{"token is not I64", "a", Options{MaxTokens: 1}, "org/m/2:3/next", tensor(protocol.NewF32([]float32{1}, 1)), "want one I64 token"},
+		{"two tokens", "a", Options{MaxTokens: 1}, "org/m/2:3/next", tensor(protocol.NewI64([]int64{1, 2}, 2)), "want one I64 token"},
+		{"corrupt token", "a", Options{MaxTokens: 1}, "org/m/2:3/next", &protocol.Tensor{DType: protocol.I64, Shape: []int{1}}, "malformed"},
+		{"final stage is not final", "a", Options{MaxTokens: 1, KeepLogits: true}, "org/m/2:3", tensor(protocol.NewF32([]float32{1}, 1, 1, 1)), "does not end the model: it returned dtype F32"},
+		{"corrupt logits", "a", Options{MaxTokens: 1, KeepLogits: true}, "org/m/2:3", &protocol.Tensor{DType: protocol.F32, Shape: []int{1, 2}}, "malformed"},
+		{"nan", "a", Options{MaxTokens: 1, KeepLogits: true}, "org/m/2:3", tensor(protocol.NewF32([]float32{1, nan}, 1, 2)), "NaN"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -305,7 +368,7 @@ func TestLongPrefillIsSplit(t *testing.T) {
 		t.Run(fmt.Sprintf("cache %v", useCache), func(t *testing.T) {
 			var sizes []int
 			m := &fakeModel{script: "xy", hook: func(_ context.Context, req executor.Request) (*protocol.Tensor, error) {
-				if req.Stage == "org/m/2:3" {
+				if req.Stage == "org/m/2:3/next" {
 					sizes = append(sizes, req.Input.Shape[1])
 				}
 				return nil, nil
@@ -347,7 +410,7 @@ func TestDevices(t *testing.T) {
 
 func TestStageFailure(t *testing.T) {
 	broken := errors.New("cable pulled")
-	for _, stage := range []executor.StageID{"org/m/0:2/eos", "org/m/0:2/encode", "org/m/0:2", "org/m/2:3", "org/m/0:2/decode"} {
+	for _, stage := range []executor.StageID{"org/m/0:2/eos", "org/m/0:2/encode", "org/m/0:2", "org/m/2:3", "org/m/2:3/next", "org/m/0:2/decode"} {
 		t.Run(string(stage), func(t *testing.T) {
 			calls := 0
 			m := &fakeModel{script: "xyz", hook: func(_ context.Context, req executor.Request) (*protocol.Tensor, error) {
@@ -360,7 +423,7 @@ func TestStageFailure(t *testing.T) {
 				}
 				return nil, nil
 			}}
-			res, err := newPipeline(t, m).Generate(t.Context(), "a", Options{MaxTokens: 3}, nil)
+			res, err := newPipeline(t, m).Generate(t.Context(), "a", Options{MaxTokens: 3, KeepLogits: stage == "org/m/2:3"}, nil)
 			if !errors.Is(err, broken) || !strings.Contains(err.Error(), string(stage)) {
 				t.Errorf("Generate() = %v, want %v on %s", err, broken, stage)
 			}

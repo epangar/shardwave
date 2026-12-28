@@ -52,6 +52,11 @@ type Options struct {
 	OnRetry  func(error) // told about each failure that is retried, unless nil
 }
 
+// stagePicks reports whether the last stage picks the token, so that the logits
+// need not travel. A random choice stays here, where a recovery cannot lose the
+// state of the generator.
+func (o Options) stagePicks() bool { return o.Temperature == 0 && !o.KeepLogits }
+
 // Validate reports whether Generate accepts o.
 func (o Options) Validate() error {
 	if o.MaxTokens <= 0 {
@@ -220,21 +225,21 @@ func (p *Pipeline) Generate(ctx context.Context, prompt string, opts Options, on
 			step.Wall = time.Since(start)
 			res.Steps = append(res.Steps, step)
 		}
-		var logits []float32
+		var last protocol.Tensor
 		err := g.try(ctx, func() (err error) {
 			step.Tokens = len(seq) - g.cached
-			logits, step.Stages, err = g.forward(ctx, seq)
+			last, step.Stages, err = g.forward(ctx, seq)
 			return err
 		})
 		if err != nil {
 			return res, err
 		}
-		if opts.KeepLogits {
-			step.Logits = logits
-		}
-		token, err := sample.next(logits)
+		token, logits, err := g.next(sample, last)
 		if err != nil {
 			return res, err
+		}
+		if opts.KeepLogits {
+			step.Logits = logits
 		}
 		if slices.Contains(eos, token) {
 			finish()
@@ -260,42 +265,71 @@ func (p *Pipeline) Generate(ctx context.Context, prompt string, opts Options, on
 }
 
 // forward runs every stage on the tokens of seq that are not cached and
-// returns the logits of the last position.
-func (g *generation) forward(ctx context.Context, seq []int64) ([]float32, []StageStats, error) {
+// returns the output of the last stage.
+func (g *generation) forward(ctx context.Context, seq []int64) (protocol.Tensor, []StageStats, error) {
 	stats := make([]StageStats, len(g.p.stages))
 	pos := g.cached
 	for g.opts.UseCache && len(seq)-pos > maxPassTokens {
 		if _, err := g.pass(ctx, pos, seq[pos:pos+maxPassTokens], stats); err != nil {
-			return nil, nil, err
+			return protocol.Tensor{}, nil, err
 		}
 		pos += maxPassTokens
 	}
 	x, err := g.pass(ctx, pos, seq[pos:], stats)
 	if err != nil {
-		return nil, nil, err
+		return protocol.Tensor{}, nil, err
 	}
 	if g.opts.UseCache {
 		g.cached = len(seq)
 	}
+	return x, stats, nil
+}
 
-	last := g.p.stages[len(g.p.stages)-1].ID
+// stageID returns the name to call stage i by.
+func (g *generation) stageID(i int) executor.StageID {
+	id := g.p.stages[i].ID
+	if i == len(g.p.stages)-1 && g.opts.stagePicks() {
+		return id + "/next"
+	}
+	return id
+}
+
+// next returns the token that the last stage picked, or draws one from its
+// logits and returns them too.
+func (g *generation) next(sample *sampler, x protocol.Tensor) (int64, []float32, error) {
+	last := g.stageID(len(g.p.stages) - 1)
+	if g.opts.stagePicks() {
+		if x.DType != protocol.I64 || !slices.Equal(x.Shape, []int{1}) {
+			return 0, nil, fmt.Errorf("pipeline: stage %q returned dtype %v of shape %v, want one I64 token", last, x.DType, x.Shape)
+		}
+		ids, err := x.Int64s()
+		if err != nil {
+			return 0, nil, stageError(last, err)
+		}
+		return ids[0], nil, nil
+	}
 	if x.DType != protocol.F32 || len(x.Shape) != 2 || x.Shape[0] != 1 || x.Shape[1] == 0 {
-		return nil, nil, fmt.Errorf("pipeline: final stage %q does not end the model: it returned dtype %d of shape %v, want F32 logits [1 vocab]", last, x.DType, x.Shape)
+		return 0, nil, fmt.Errorf("pipeline: final stage %q does not end the model: it returned dtype %v of shape %v, want F32 logits [1 vocab]", last, x.DType, x.Shape)
 	}
 	logits, err := x.Float32s()
 	if err != nil {
-		return nil, nil, stageError(last, err)
+		return 0, nil, stageError(last, err)
 	}
-	return logits, stats, nil
+	token, err := sample.next(logits)
+	return token, logits, err
 }
 
 // pass sends input through every stage once and adds the cost to stats.
 func (g *generation) pass(ctx context.Context, pos int, input []int64, stats []StageStats) (protocol.Tensor, error) {
 	x := protocol.NewI64(input, 1, len(input))
 	for i, s := range g.p.stages {
+		id := g.stageID(i)
 		out, cost, err := execute(ctx, g.opts.StageTimeout, s.Executor, executor.Request{
-			Session: g.session, Stage: s.ID, UseCache: g.opts.UseCache, Pos: pos, Input: x,
+			Session: g.session, Stage: id, UseCache: g.opts.UseCache, Pos: pos, Input: x,
 		})
+		if id != s.ID && errors.Is(err, executor.ErrUnknownStage) {
+			err = fmt.Errorf("%w; if %q is served there, that node runs an older version of shardwave", err, s.ID)
+		}
 		if err != nil {
 			return protocol.Tensor{}, err
 		}
@@ -303,7 +337,7 @@ func (g *generation) pass(ctx context.Context, pos int, input []int64, stats []S
 		x = out
 		if i < len(g.p.stages)-1 {
 			if x.DType != protocol.F32 || len(x.Shape) != 3 || x.Shape[0] != 1 || x.Shape[1] != len(input) {
-				return protocol.Tensor{}, fmt.Errorf("pipeline: stage %q returned dtype %d of shape %v, want F32 [1 %d hidden]", s.ID, x.DType, x.Shape, len(input))
+				return protocol.Tensor{}, fmt.Errorf("pipeline: stage %q returned dtype %v of shape %v, want F32 [1 %d hidden]", s.ID, x.DType, x.Shape, len(input))
 			}
 		}
 	}
@@ -382,7 +416,7 @@ func (g *generation) decode(ctx context.Context, tokens []int64) ([]byte, StageS
 		return nil, StageStats{}, err
 	}
 	if out.DType != protocol.U8 {
-		return nil, StageStats{}, fmt.Errorf("pipeline: stage %q returned dtype %d, want U8", g.p.textStage("decode"), out.DType)
+		return nil, StageStats{}, fmt.Errorf("pipeline: stage %q returned dtype %v, want U8", g.p.textStage("decode"), out.DType)
 	}
 	return out.Data, cost, nil
 }
