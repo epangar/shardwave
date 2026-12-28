@@ -107,6 +107,23 @@ func TestMarshalRejectsLongStage(t *testing.T) {
 	}
 }
 
+func TestDTypeString(t *testing.T) {
+	tests := []struct {
+		dtype protocol.DType
+		want  string
+	}{
+		{protocol.U8, "U8"},
+		{protocol.I64, "I64"},
+		{protocol.F32, "F32"},
+		{protocol.DType(9), "DType(9)"},
+	}
+	for _, tt := range tests {
+		if got := tt.dtype.String(); got != tt.want {
+			t.Errorf("DType(%d).String() = %q, want %q", uint8(tt.dtype), got, tt.want)
+		}
+	}
+}
+
 func TestTensorValidate(t *testing.T) {
 	cases := map[string]struct {
 		tensor protocol.Tensor
@@ -143,8 +160,8 @@ func TestTensorElements(t *testing.T) {
 	if got, err := floats.Float32s(); err != nil || !reflect.DeepEqual(got, []float32{0.5, -3}) {
 		t.Errorf("Float32s() = %v, %v", got, err)
 	}
-	if _, err := floats.Int64s(); !errors.Is(err, protocol.ErrMalformed) {
-		t.Errorf("Int64s() on F32 error = %v, want ErrMalformed", err)
+	if _, err := floats.Int64s(); !errors.Is(err, protocol.ErrMalformed) || !strings.Contains(err.Error(), "dtype is F32, want I64") {
+		t.Errorf("Int64s() on F32 error = %v, want ErrMalformed naming both types", err)
 	}
 	if _, err := ints.Float32s(); !errors.Is(err, protocol.ErrMalformed) {
 		t.Errorf("Float32s() on I64 error = %v, want ErrMalformed", err)
