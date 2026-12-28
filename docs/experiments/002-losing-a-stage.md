@@ -143,5 +143,20 @@ sampler walked through the cumulative probabilities of 50257 tokens. It now uses
 the Gumbel-max trick: 0 of 73. A near tie between two tokens can still flip,
 in greedy text too.
 
+**How long the text pauses.** Note of 2026-12-28, at commit `674d352`: GPT-2 over
+three nodes (`0:4`, `4:8`, `8:12`) and `generate`, all on the Mac with other
+programs running. `kill -9` to the worker of `4:8` after 150 bytes of 300 greedy
+tokens, 1396 bytes of text in every run. Seconds after the kill:
+
+| Run | Refused at | Worker back | Text goes on | Same text |
+|---|---|---|---|---|
+| 1 | 0.01, 0.13, 0.34, 0.75, 1.56 | 2.0 | 3.4 | yes |
+| 2 | 0.01, 0.11, 0.32, 0.74, 1.55, 3.22 | 3.5 | 6.8 | yes |
+| 3 | 0.02, 0.13, 0.34, 0.75, 1.56, 3.20 | 5.0 | 6.8 | yes |
+
+The text goes on 1.4 to 3.3 s after the worker is back, because the coordinator
+is waiting for its next retry. An earlier run, timed only by its log, took 7.4 s
+to restart the worker and about 12 s in all.
+
 Still open: a way to choose a replacement, since a stage has to come back at the
 same address, and the real cable.
