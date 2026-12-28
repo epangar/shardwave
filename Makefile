@@ -19,7 +19,7 @@ check: vet lint test
 build:
 	$(GO) build -o $(BIN) ./cmd/shardwave
 
-# -race is always on. Fails when a package under internal/ is below COVER_MIN.
+# -race is always on. Fails when a package is below COVER_MIN.
 test:
 	$(GO) test -race -count=1 -coverprofile=$(COVER_PROFILE) ./...
 	scripts/cover.sh $(COVER_PROFILE) $(COVER_MIN)
@@ -64,8 +64,14 @@ check-python: lint-python test-python
 sync-python:
 	uv sync --project python
 
+# Fails below the minimum coverage in python/pyproject.toml.
+COVERAGE := uv run --project python coverage
+test-python: export COVERAGE_RCFILE := python/pyproject.toml
 test-python:
-	uv run --project python pytest -q python/tests
+	$(COVERAGE) erase
+	$(COVERAGE) run -m pytest -q python/tests
+	$(COVERAGE) combine -q
+	$(COVERAGE) report
 
 lint-python:
 	uv run --project python ruff check python

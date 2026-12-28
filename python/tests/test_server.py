@@ -1,13 +1,11 @@
-import os
 import signal
 import socket
-import subprocess
 import sys
 import threading
 
 import numpy as np
 import pytest
-from wire import Node, execute_bytes, request
+from wire import Node, execute_bytes, request, start_worker
 
 from shardwave_worker import protocol
 from shardwave_worker.protocol import ErrorCode, MsgType
@@ -75,16 +73,6 @@ def test_release_has_no_answer(node, released):
     assert released == [b"r" * 16]
 
 
-def start_worker(port, *args, token):
-    return subprocess.Popen(
-        [sys.executable, "-m", "shardwave_worker", "--connect", f"127.0.0.1:{port}", *args],
-        env=os.environ | {"SHARDWAVE_WORKER_TOKEN": token},
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-
-
 def test_process_serves_matmul_until_the_socket_closes():
     with socket.create_server(("127.0.0.1", 0)) as listener:
         listener.settimeout(30)
@@ -112,9 +100,30 @@ def test_process_serves_matmul_until_the_socket_closes():
     assert TOKEN.hex() not in err
 
 
+def test_process_ends_quietly_when_the_node_dies_inside_a_message():
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.settimeout(30)
+        port = listener.getsockname()[1]
+        args = ["--model", "matmul", "--layers", "1:2", "--device", "cpu"]
+        worker = start_worker(port, *args, token=TOKEN.hex())
+        try:
+            conn, _ = listener.accept()
+            with conn:
+                assert protocol.read_frame(conn) == (MsgType.READY, TOKEN)
+                conn.sendall(protocol.FRAME.pack(100, MsgType.EXECUTE) + b"cut")
+            _, err = worker.communicate(timeout=30)
+        finally:
+            worker.kill()
+            worker.wait()
+    assert worker.returncode == 0
+    assert "connection lost" in err
+    assert "Traceback" not in err
+
+
 @pytest.mark.parametrize(
     ("args", "token", "message"),
     [
+        (["--connect", "10.0.0.1:80"], TOKEN.hex(), "not 127.0.0.1:PORT"),
         (["--model", "matmul", "--layers", "1:2"], "secret", "32 bytes in hex"),
         (["--model", "matmul", "--layers", "2:2"], TOKEN.hex(), "range A:B"),
         (["--model", "gpt5", "--layers", "0:1"], TOKEN.hex(), "unknown model"),

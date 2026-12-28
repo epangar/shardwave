@@ -12,7 +12,11 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=9", "ruff>=0.17"]
+dev = [
+    "coverage>=7.10",
+    "pytest>=9",
+    "ruff>=0.17",
+]
 
 [build-system]
 requires = ["uv_build>=0.14.0,<0.15"]
@@ -33,6 +37,18 @@ explicit = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+# Counts the worker processes that tests start, too. They end with os._exit.
+[tool.coverage.run]
+source_pkgs = ["shardwave_worker"]
+patch = ["subprocess", "_exit"]
+parallel = true
+data_file = "coverage.data"
+
+[tool.coverage.report]
+fail_under = 90
+precision = 1
+show_missing = true
 
 [tool.ruff]
 line-length = 100

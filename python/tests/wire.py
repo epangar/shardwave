@@ -1,7 +1,10 @@
 """The node's side of the protocol, for tests."""
 
+import os
 import socket
 import struct
+import subprocess
+import sys
 from typing import NamedTuple
 
 import numpy as np
@@ -21,6 +24,16 @@ def execute_bytes(req):
     stage = req.stage.encode()
     header = protocol.EXECUTE.pack(req.id, req.session, req.use_cache, req.pos, len(stage))
     return header + stage + protocol.tensor_bytes(req.input)
+
+
+def start_worker(port, *args, token, **env):
+    return subprocess.Popen(
+        [sys.executable, "-m", "shardwave_worker", "--connect", f"127.0.0.1:{port}", *args],
+        env=os.environ | {"SHARDWAVE_WORKER_TOKEN": token} | env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
 
 
 class Reply(NamedTuple):

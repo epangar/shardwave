@@ -1,13 +1,12 @@
 """Both models on small random weights. Nothing is downloaded."""
 
-import json
 import re
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
-from safetensors.torch import save_file
+from tiny_hub import save_model
 from tokenizers import Tokenizer
 from tokenizers.models import WordLevel
 from tokenizers.pre_tokenizers import Whitespace
@@ -194,15 +193,7 @@ def test_position_needs_a_cache(full):
 @pytest.fixture
 def repo(full, tmp_path):
     """Writes the full model as its published repository would."""
-    arch = type(full)
-    save_file(
-        {
-            arch.prefix + name: (t.T if name.endswith(arch.transposed) else t).contiguous().clone()
-            for name, t in full.state_dict().items()
-        },
-        tmp_path / "model.safetensors",
-    )
-    (tmp_path / "config.json").write_text(json.dumps(CONFIGS[arch]))
+    save_model(full, CONFIGS[type(full)], tmp_path)
     words = {f"w{i}": i for i in range(31)} | {"[end]": 31}
     tokenizer = Tokenizer(WordLevel(words, unk_token="[end]"))
     tokenizer.pre_tokenizer = Whitespace()
