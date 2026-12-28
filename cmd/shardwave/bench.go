@@ -225,7 +225,7 @@ func summarize(results []pipeline.Result) summary {
 			overhead += step.Decode.Overhead()
 			textOverhead = append(textOverhead, ms(step.Decode.Overhead()))
 		}
-		if counted > 0 {
+		if total > 0 { // the clock of Windows can miss a very short run
 			rates = append(rates, float64(counted)/total.Seconds())
 		}
 	}

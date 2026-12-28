@@ -289,3 +289,10 @@ func TestCompare(t *testing.T) {
 		t.Error("compare() of different vocabularies: no error")
 	}
 }
+
+func TestSummarizeUnmeasurablyShortRun(t *testing.T) {
+	got := summarize([]pipeline.Result{{Steps: []pipeline.Step{{Tokens: 1}}}})
+	if got.TokensPerSecond != 0 {
+		t.Errorf("TokensPerSecond = %v, want 0", got.TokensPerSecond)
+	}
+}
