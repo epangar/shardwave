@@ -118,3 +118,30 @@ in freshly started workers. In warm ones, 868 tokens take 83 ms
   That is not measured.
 
 **Still to do:** pull a real cable between the Mac and the PC.
+
+## Later: the gaps are closed
+
+Note of 2026-12-23, after [Sprint 006](../NORTH_STAR.md#sprint-006--recovery).
+Everything above describes the code before it.
+
+| Gap | Closed by |
+|---|---|
+| `Execute` has no time limit, so a silent worker is never reported | `--stage-timeout`, 60 s by default (`internal/executor/python`, `internal/pipeline`) |
+| A dead worker stays down until the node is restarted | `python.Supervise` |
+| A lost node is not dialled again | `node.At`, and `node --peers` |
+| There is no recovery code, so resuming is by hand | `Options.RetryFor` in `internal/pipeline`, `generate --retry-for` |
+
+`cmd/shardwave/recovery_test.go` and `recovery_unix_test.go` repeat the four
+cases with tiny models and compare the whole text with that of an undisturbed
+run, also at a temperature above 0. They check the text, not the times.
+
+**What a prefill does not restore exactly.** On real GPT-2 weights the logits
+after a recovery differ from the undisturbed ones by about 1e-4, on MPS and on
+the CPU, while two undisturbed runs are identical. At temperature 1, with one
+interruption in 100 tokens, that changed the text in 9 of 71 runs, because the
+sampler walked through the cumulative probabilities of 50257 tokens. It now uses
+the Gumbel-max trick: 0 of 73. A near tie between two tokens can still flip,
+in greedy text too.
+
+Still open: a way to choose a replacement, since a stage has to come back at the
+same address, and the real cable.

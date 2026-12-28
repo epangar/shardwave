@@ -30,7 +30,7 @@ type Transport interface {
     Listen(ctx context.Context, addr string) error
     Connect(ctx context.Context, addr string) (PeerID, error)
     Send(ctx context.Context, to PeerID, payload []byte) error
-    Recv(ctx context.Context) (from PeerID, payload []byte, err error)
+    Recv(ctx context.Context) (Message, error) // From, Conn, Payload; since Sprint 006
     Events() <-chan PeerEvent // Connected | Disconnected
     Close() error
 }

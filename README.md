@@ -52,6 +52,39 @@ bin/shardwave generate --stages gpt2/0:6@local,gpt2/6:12@127.0.0.1:7001 \
 half-open range of layers. Models: `gpt2` (12 layers), `smollm2` (30), and
 `matmul` (test function, any one layer such as `matmul/0:1`; only for `node`).
 
+### When something fails
+
+`generate` keeps going when a stage is lost in mid-text: it runs the prompt and
+the tokens so far through all stages again and continues. The final text is the
+one an undisturbed run would have given, except in the rare case that two tokens
+are so close that rounding decides: the logits after such a prefill differ by
+about 1e-4. [Tests](cmd/shardwave/recovery_test.go) kill and suspend real
+processes and compare the text.
+
+| What happens | What the node or `generate` does |
+|---|---|
+| A Python worker dies | starts it again, after 1 s at first and at most 30 s |
+| A Python worker hangs | kills it after `--stage-timeout` (default 60s) without an answer, then the same |
+| A node dies or goes silent | `generate` dials the same address until a node answers there; silence is noticed after 6 s |
+| A peer in `--peers` is lost | `node` dials it again until it answers |
+
+`generate --retry-for` (default 2m, 0 turns recovery off) is how long it tries,
+from the first failure since the last progress. Then it exits with 1 and keeps
+the text so far. It must be longer than the time to load the stage again.
+`generate --stage-timeout` applies to local workers; an answer from a node may
+take twice as long, so that the node can report its own worker first. Raise the
+limit on both sides if one request, such as a long prefill, can take longer than
+a minute.
+
+Not recovered:
+
+- the loss of `generate` itself, which holds the only copy of the text;
+- a stage that comes back at another address: nothing chooses a replacement;
+- a node that does not answer when `generate` starts, or a local worker that
+  does not start: both fail at once. If the node answers and only its worker is
+  down, `generate` keeps trying as above;
+- `bench`, which never retries, because a recovery would spoil the measurement.
+
 Without a KV cache (`--no-cache`, and half of `bench`) a split model sends the
 whole sequence at once, and a message holds at most 16 MiB. For `smollm2` that is
 7281 tokens, less than its context of 8192.
@@ -107,10 +140,10 @@ bin/shardwave bench --stages gpt2/0:6@local,gpt2/6:12@PC:7001 --baseline gpt2/0:
 ## Development
 
 - `make check` — vet, lint, Go tests with `-race`, 90% coverage per package.
-- `make check-python` — lint and tests of the worker. Downloads no weights.
+- `make check-python` — lint and tests of the worker, 90% coverage.
 
-Go tests that need the Python environment or downloaded weights skip without
-them and say so.
+No test downloads weights: those that run a model make a tiny random one. Go
+tests that need the Python environment skip without it and say so.
 
 ## Shape
 
@@ -131,7 +164,7 @@ them and say so.
   - [001](docs/experiments/001-gpt2-cache-and-split.md) — GPT-2: what the KV
     cache saves and what the split costs.
   - [002](docs/experiments/002-losing-a-stage.md) — a stage that dies or hangs in
-    mid-generation: how it is noticed, what is lost, what resuming needs.
+    mid-generation: how it was noticed, what is lost, what resuming needs.
   - [003](docs/experiments/003-smollm2-split.md) — SmolLM2-135M, the same
     measurements.
 
@@ -144,6 +177,7 @@ them and say so.
 | 003 | GPT-2 split across two machines, layer-wise |
 | 004 | KV cache, benchmarks, and what breaks when you pull the cable |
 | 005 | Graduate to a modern small model |
+| 006 | A generation survives a stage that dies or hangs |
 
 ## License
 

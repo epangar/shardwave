@@ -255,9 +255,30 @@ Move from GPT-2 to a modern small model (SmolLM2 / Qwen2.5-0.5B / Llama-3.2-1B
 class — RoPE, GQA). The Python executor adapter grows up here, whether that
 means HF layer modules or llama.cpp.
 
+### Sprint 006 — Recovery
+
+A generation survives the failures that
+[experiment 002](experiments/002-losing-a-stage.md) could only report.
+
+**Done means:**
+
+1. **Time limit** — a stage request may take 60 s by default. A worker that
+   answers nothing for that long counts as hung.
+2. **Supervision** — a Python worker that dies or hangs is started again, with
+   a delay that doubles from 1 s to 30 s.
+3. **Reconnection** — nodes dial lost peers again, and the coordinator dials
+   the address of a lost stage.
+4. **Resuming** — the coordinator prefills the prompt and the tokens so far in a
+   new session and goes on. The final text is that of an undisturbed run, also
+   at a temperature above 0, unless rounding decides between two tokens.
+5. **Tests** on real processes that are killed and suspended in mid-generation.
+
+**Non-goals:** choosing another node for a lost stage, replicated caches,
+surviving the loss of the coordinator.
+
 ### Future (unordered, pulled in by need)
 
-mDNS discovery · reconnection and recovery · heterogeneous scheduling (MPS vs
+mDNS discovery · moving a lost stage to another node · heterogeneous scheduling (MPS vs
 CUDA, uneven stage sizes) · request parallelism · GPU deployment on both
 machines · libp2p adapter when an ADR-0002 trigger fires · untrusted WAN
 participation (Horizon B) · dashboard.
@@ -285,7 +306,7 @@ Named honestly so nobody is surprised.
 |---|---|---|
 | Per-token round trips | Pipeline inference needs one network traversal per stage per token. Over WAN this is the physics, not the implementation. | Sprint 004 (LAN), Horizon B (WAN) |
 | Activation size and KV-cache placement | Without a cache, activations grow with sequence length. With one, each stage holds state that is lost if the stage dies. | Sprint 003 → 004 |
-| Partial failure | A dead stage mid-generation loses its KV cache. Resuming requires replicated state or recomputation. Supervision does not restore tensors. | Sprint 004 → 005+ |
+| Partial failure | A dead stage mid-generation loses its KV cache. Resuming requires replicated state or recomputation. Supervision does not restore tensors. Sprint 006 recomputes; that gets expensive with long texts and large models. | Sprint 004 → 006+ |
 | Heterogeneous scheduling | MPS vs CUDA, 24 GB vs 12 GB, different throughput per layer. Even stage splits are wrong. | Sprint 005+ |
 | Trust, verification, incentives | How do you know a stranger ran the right layers? Open research. | Horizon B — deferred, not foreclosed |
 
@@ -311,10 +332,11 @@ Small decisions not worth an ADR:
 Carried forward; answered by experiments, not by discussion.
 
 - What is the minimum state that must be checkpointed to resume a pipeline
-  after a stage dies — and where does it live? *For greedy text, the tokens so
-  far, which the coordinator already has; the price is one prefill
-  ([experiment 002](experiments/002-losing-a-stage.md)). Still open: a
-  coordinator that dies, and models whose prefill is expensive.*
+  after a stage dies — and where does it live? *The tokens so far, and for a
+  temperature above 0 the state of the sampler. The coordinator already has
+  both; the price is one prefill
+  ([experiment 002](experiments/002-losing-a-stage.md), Sprint 006). Still open:
+  a coordinator that dies, and models whose prefill is expensive.*
 - Where should the KV cache live when a stage can move between machines?
 - At what point does request parallelism matter more than deeper pipelines?
 - What does the relay cost (ADR-0003) actually look like as a fraction of
@@ -322,6 +344,7 @@ Carried forward; answered by experiments, not by discussion.
   for GPT-2, of which the hop between nodes is about 2.4 points
   ([experiment 001](experiments/001-gpt2-cache-and-split.md)). The LAN is not
   measured yet.*
-- How does a node notice that its worker hangs? It answers pings either way, and
-  no request has a time limit
-  ([experiment 002](experiments/002-losing-a-stage.md)).
+- How does a node notice that its worker hangs? *It answers pings either way, so
+  only a time limit on requests can tell: 60 s by default, counted from the
+  worker's last answer (Sprint 006). Still open: a limit that suits both one
+  token and the prefill of a large model.*
