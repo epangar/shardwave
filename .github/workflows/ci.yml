@@ -48,6 +48,16 @@ jobs:
       # The Go tests that start a real worker, which the other jobs skip.
       - run: go test -race -count=1 ./internal/executor/python ./internal/node ./cmd/shardwave
 
+  site:
+    name: build the project page
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: node site/build.mjs
+
   vulncheck:
     name: govulncheck
     runs-on: ubuntu-latest
