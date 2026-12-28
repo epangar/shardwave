@@ -137,7 +137,12 @@ Tokenization belongs to the model, so it lives in the Python worker that has
 layer 0, as the stages `<stage>/encode`, `<stage>/decode` and `<stage>/eos`.
 Every worker also answers `<stage>/device`, so that `bench` can record where a
 stage really ran.
-Sampling is in Go, in `pipeline`.
+
+At temperature 0 the last stage picks the token itself: `<stage>/next` runs the
+same layers on the same KV cache as `<stage>`, and returns the most likely token,
+8 bytes, instead of the logits. Above temperature 0, and when `bench` compares
+logits, they still travel and `pipeline` in Go picks the token. That is where the
+random state lives, and recovery depends on it.
 
 Go relays activations. The control/data-plane split that real systems
 converge on is deliberately deferred until Sprint 004 measures the cost of not
@@ -278,10 +283,10 @@ surviving the loss of the coordinator.
 
 ### Future (unordered, pulled in by need)
 
-mDNS discovery · moving a lost stage to another node · heterogeneous scheduling (MPS vs
-CUDA, uneven stage sizes) · request parallelism · GPU deployment on both
-machines · libp2p adapter when an ADR-0002 trigger fires · untrusted WAN
-participation (Horizon B) · dashboard.
+finding another node for a lost stage by itself (`--stages` can name several) ·
+heterogeneous scheduling (MPS vs CUDA, uneven stage sizes) · request
+parallelism · GPU deployment on both machines · libp2p adapter when an ADR-0002
+trigger fires · untrusted WAN participation (Horizon B) · dashboard.
 
 ## 9. Engineering principles
 
@@ -317,6 +322,7 @@ Recorded as ADRs (contested, or expected to be revisited):
 - [ADR-0001 — Go core, not Elixir/OTP](adr/0001-go-core-not-elixir.md)
 - [ADR-0002 — Hand-rolled transport behind a port](adr/0002-hand-rolled-transport-behind-port.md)
 - [ADR-0003 — Go relays activations; no control/data split yet](adr/0003-go-relays-activations.md)
+- [ADR-0004 — TLS 1.3 inside the TCP adapter](adr/0004-tls-inside-the-tcp-adapter.md) (proposed)
 
 Small decisions not worth an ADR:
 

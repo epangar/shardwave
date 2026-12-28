@@ -158,5 +158,19 @@ The text goes on 1.4 to 3.3 s after the worker is back, because the coordinator
 is waiting for its next retry. An earlier run, timed only by its log, took 7.4 s
 to restart the worker and about 12 s in all.
 
-Still open: a way to choose a replacement, since a stage has to come back at the
-same address, and the real cable.
+**With a shorter wait.** The same three runs later that day, on the same busy Mac,
+after the longest wait between retries went from 5 s to 1 s:
+
+| Run | Refused | Worker back | Text goes on | Same text |
+|---|---|---|---|---|
+| 1 | 5 times, last at 1.56 | 1.7 | 2.6 | yes |
+| 2 | 6 times, last at 2.57 | 2.7 | 3.6 | yes |
+| 3 | 8 times, last at 4.59 | 4.7 | 5.7 | yes |
+
+The text now goes on about 1 s after the worker is back. The price is more
+retries, and each runs the text again up to the lost stage. With a text of about
+900 tokens that added 30 to 50 ms per retry here; it grows with the text and the
+model. How long the worker takes to come back did not change.
+
+Still open: finding a replacement that `--stages` does not name, and the real
+cable.
